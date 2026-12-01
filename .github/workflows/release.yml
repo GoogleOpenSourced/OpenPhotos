@@ -1,4 +1,4 @@
-name: Build & Release OpenPhotos
+name: Build OpenPhotos (Flutter Native)
 on:
   push:
     tags:
@@ -6,61 +6,74 @@ on:
   workflow_dispatch:
 
 jobs:
-  build-desktop:
-    permissions:
-      contents: write
-    strategy:
-      fail-fast: false
-      matrix:
-        platform: [ubuntu-22.04, windows-latest]
-    runs-on: ${{ matrix.platform }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 20
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Install Linux webkit/gtk deps
-        if: matrix.platform == 'ubuntu-22.04'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
-      - run: npm install
-      - name: Generate platform icons
-        run: npx tauri icon src-tauri/icons/icon.png
-      - uses: tauri-apps/tauri-action@v1
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          tagName: v__VERSION__
-          releaseName: 'OpenPhotos v__VERSION__'
-          releaseBody: 'Automated builds for Android (.apk), Windows (.exe/.msi), and Linux (.AppImage/.deb).'
-
   build-android:
     permissions:
       contents: write
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 20
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 17
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: subosito/flutter-action@v2
         with:
-          targets: aarch64-linux-android,armv7-linux-androideabi
-      - run: npm install
-      - name: Build Android APK
+          channel: stable
+      - name: Generate native Android project & inject MediaStore permissions
         run: |
-          export NDK_HOME="$(ls -d "$ANDROID_HOME"/ndk/* | sort -V | tail -n 1)"
-          npx tauri icon src-tauri/icons/icon.png
-          npx tauri android init --ci
-          npx tauri android build --apk --debug
-      - name: Upload APK artifact
+          flutter create . --platforms=android --org org.openphotos --project-name openphotos
+          python3 - << 'PY'
+          p = 'android/app/src/main/AndroidManifest.xml'
+          s = open(p).read()
+          perms = '''
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES"/>
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO"/>
+    <uses-permission android:name="android.permission.ACCESS_MEDIA_LOCATION"/>
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>
+'''
+          if 'READ_MEDIA_IMAGES' not in s:
+              s = s.replace('<application', perms + '    <application', 1)
+              open(p, 'w').write(s)
+          PY
+          flutter pub get
+          flutter build apk --release
+      - name: Upload Android APK
         uses: actions/upload-artifact@v4
         with:
           name: OpenPhotos-Android-APK
-          path: src-tauri/gen/android/app/build/outputs/apk/**/*.apk
+          path: build/app/outputs/flutter-apk/app-release.apk
+
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - run: |
+          flutter create . --platforms=windows --org org.openphotos --project-name openphotos
+          flutter pub get
+          flutter build windows --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OpenPhotos-Windows
+          path: build/windows/x64/runner/Release/
+
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev
+          flutter create . --platforms=linux --org org.openphotos --project-name openphotos
+          flutter pub get
+          flutter build linux --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OpenPhotos-Linux
+          path: build/linux/x64/release/bundle/

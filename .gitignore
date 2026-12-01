@@ -1,4 +1,6 @@
-node_modules/
-src-tauri/target/
-src-tauri/gen/
-.DS_Store
+.dart_tool/
+build/
+.flutter-plugins*
+android/
+windows/
+linux/
