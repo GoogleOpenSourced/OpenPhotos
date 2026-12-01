@@ -25,7 +25,6 @@ jobs:
           python3 scripts/patch_android.py
           flutter pub get
           flutter build apk --release
-          keytool -printcert -jarfile build/app/outputs/flutter-apk/app-release.apk | grep -E "SHA1|SHA256" || true
       - name: Upload Android APK
         uses: actions/upload-artifact@v4
         with:
@@ -41,6 +40,7 @@ jobs:
           channel: stable
       - run: |
           flutter create . --platforms=windows --org org.openphotos --project-name openphotos
+          Add-Content windows\CMakeLists.txt "`nadd_compile_definitions(_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS)"
           flutter pub get
           flutter build windows --release
       - uses: actions/upload-artifact@v4

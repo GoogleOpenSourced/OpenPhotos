@@ -11,8 +11,9 @@ class AppSvg {
     );
   }
 
-  static const String photos = '<svg viewBox="0 0 24 24" fill="currentColor"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M6 16l4-5 3.5 4 2.5-3 3 4H6z" fill="#1A1108"/></svg>';
-  static const String photosOutline = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M6 16l4-5 3.5 4 2.5-3 3 4H6z" fill="currentColor" stroke="none"/></svg>';
+  // True evenodd cutout: rounded photo frame with transparent mountain peaks inside!
+  static const String photos = '<svg viewBox="0 0 24 24" fill="currentColor"><path fill-rule="evenodd" clip-rule="evenodd" d="M5.5 4h13A2.5 2.5 0 0 1 21 6.5v11a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5v-11A2.5 2.5 0 0 1 5.5 4zM6 16.5h12l-3.2-4.3-2.3 2.9-2.8-3.7L6 16.5z"/></svg>';
+  static const String photosOutline = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M6 16.5l3.7-4.8 2.8 3.6 2.3-2.9L18 16.5H6z" fill="currentColor" stroke="none"/></svg>';
   static const String collections = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 17V6M9 17V4M13 17V6M16.5 6.5l3 10.5M3 20h18"/></svg>';
   static const String create = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M18.5 3.5a2.1 2.1 0 0 1 3 3L11.5 16.5l-3-3L18.5 3.5zM8 15c-2.2 0-3.5 1.5-3.5 3.2 0 .9-.7 1.3-1.5 1.3.8 1.3 2.3 2 3.8 2 2.4 0 4.2-1.7 4.2-3.8 0-1.5-1.3-2.7-3-2.7z"/></svg>';
   static const String search = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>';

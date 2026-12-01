@@ -2,6 +2,10 @@ import glob, os
 
 manifest = "android/app/src/main/AndroidManifest.xml"
 s = open(manifest, encoding="utf-8").read()
+
+# Fix lowercase launcher name "openphotos" -> "OpenPhotos"
+s = s.replace('android:label="openphotos"', 'android:label="OpenPhotos"')
+
 perms = """
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.USE_BIOMETRIC"/>
@@ -12,7 +16,12 @@ perms = """
 """
 if "READ_MEDIA_IMAGES" not in s:
     s = s.replace("<application", perms + "    <application", 1)
-    open(manifest, "w", encoding="utf-8").write(s)
+
+# Allow localhost loopback redirect for browser OAuth on Android
+if 'usesCleartextTraffic' not in s:
+    s = s.replace('<application', '<application android:usesCleartextTraffic="true"', 1)
+
+open(manifest, "w", encoding="utf-8").write(s)
 
 for f in glob.glob("android/app/src/main/kotlin/**/MainActivity.kt", recursive=True):
     txt = open(f, encoding="utf-8").read()

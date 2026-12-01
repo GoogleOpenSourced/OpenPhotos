@@ -3,11 +3,11 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
-import 'package:google_sign_in/google_sign_in.dart';
 import 'package:http/http.dart' as http;
 import 'package:local_auth/local_auth.dart';
 import 'package:photo_manager/photo_manager.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'browser_oauth.dart';
 import 'svg_icons.dart';
 
 void main() {
@@ -60,23 +60,14 @@ class AppSettings extends ChangeNotifier {
   bool hideMotionVideo = true;
   String aiProvider = 'google';
   String aiApiKey = '';
-  String googleServerClientId = '';
+  String oauthClientId = '';
+  String oauthClientSecret = '';
+  GoogleProfile? googleUser;
+  String? authError;
   Set<String> favorites = {};
   Set<String> archived = {};
   Set<String> locked = {};
   Set<String> trashed = {};
-
-  GoogleSignIn? _googleSignIn;
-  GoogleSignInAccount? googleUser;
-  String? authError;
-
-  GoogleSignIn _getSignIn() {
-    _googleSignIn ??= GoogleSignIn(
-      scopes: ['email', 'profile'],
-      serverClientId: googleServerClientId.isNotEmpty ? googleServerClientId : null,
-    );
-    return _googleSignIn!;
-  }
 
   Future<void> load() async {
     final p = await SharedPreferences.getInstance();
@@ -96,46 +87,35 @@ class AppSettings extends ChangeNotifier {
     hideMotionVideo = p.getBool('hideMotionVideo') ?? true;
     aiProvider = p.getString('aiProvider') ?? 'google';
     aiApiKey = p.getString('aiApiKey') ?? '';
-    googleServerClientId = p.getString('googleServerClientId') ?? '';
+    oauthClientId = p.getString('oauthClientId') ?? '';
+    oauthClientSecret = p.getString('oauthClientSecret') ?? '';
+    final uName = p.getString('googleName');
+    final uEmail = p.getString('googleEmail');
+    if (uName != null && uEmail != null && uEmail.isNotEmpty) {
+      googleUser = GoogleProfile(name: uName, email: uEmail, photoUrl: p.getString('googlePhoto'));
+    }
     favorites = (p.getStringList('favorites') ?? []).toSet();
     archived = (p.getStringList('archived') ?? []).toSet();
     locked = (p.getStringList('locked') ?? []).toSet();
     trashed = (p.getStringList('trashed') ?? []).toSet();
-
-    if (Platform.isAndroid || Platform.isIOS) {
-      final gs = _getSignIn();
-      gs.onCurrentUserChanged.listen((account) {
-        googleUser = account;
-        notifyListeners();
-      });
-      try {
-        googleUser = await gs.signInSilently();
-      } catch (_) {}
-    }
     notifyListeners();
   }
 
-  Future<String?> signInWithGoogle() async {
-    if (!(Platform.isAndroid || Platform.isIOS)) return 'Available on Android/iOS.';
-    try {
-      authError = null;
-      _googleSignIn = null;
-      googleUser = await _getSignIn().signIn();
-      notifyListeners();
-      return null;
-    } catch (e) {
-      authError = e.toString();
-      notifyListeners();
-      return authError;
+  Future<String?> signInBrowser({bool switchAccount = false}) async {
+    if (oauthClientId.trim().isEmpty) {
+      return 'NEED_CLIENT_ID';
     }
-  }
-
-  Future<String?> switchGoogleAccount() async {
-    if (!(Platform.isAndroid || Platform.isIOS)) return 'Available on Android/iOS.';
     try {
       authError = null;
-      await _getSignIn().signOut();
-      googleUser = await _getSignIn().signIn();
+      final profile = await BrowserGoogleOAuth.signIn(
+        clientId: oauthClientId.trim(),
+        clientSecret: oauthClientSecret.trim(),
+        forceAccountChooser: switchAccount,
+      );
+      if (profile != null) {
+        googleUser = profile;
+        await save();
+      }
       notifyListeners();
       return null;
     } catch (e) {
@@ -146,10 +126,12 @@ class AppSettings extends ChangeNotifier {
   }
 
   Future<void> signOutGoogle() async {
-    if (Platform.isAndroid || Platform.isIOS) {
-      try { await _getSignIn().signOut(); } catch (_) {}
-    }
     googleUser = null;
+    authError = null;
+    final p = await SharedPreferences.getInstance();
+    await p.remove('googleName');
+    await p.remove('googleEmail');
+    await p.remove('googlePhoto');
     notifyListeners();
   }
 
@@ -169,7 +151,13 @@ class AppSettings extends ChangeNotifier {
     await p.setBool('hideMotionVideo', hideMotionVideo);
     await p.setString('aiProvider', aiProvider);
     await p.setString('aiApiKey', aiApiKey);
-    await p.setString('googleServerClientId', googleServerClientId);
+    await p.setString('oauthClientId', oauthClientId);
+    await p.setString('oauthClientSecret', oauthClientSecret);
+    if (googleUser != null) {
+      await p.setString('googleName', googleUser!.name);
+      await p.setString('googleEmail', googleUser!.email);
+      if (googleUser!.photoUrl != null) await p.setString('googlePhoto', googleUser!.photoUrl!);
+    }
     await p.setStringList('favorites', favorites.toList());
     await p.setStringList('archived', archived.toList());
     await p.setStringList('locked', locked.toList());
@@ -396,6 +384,40 @@ class _HomeShellState extends State<HomeShell> {
     );
   }
 
+  Future<void> _triggerBrowserSignIn({bool switchAccount = false}) async {
+    final s = widget.settings;
+    if (s.oauthClientId.trim().isEmpty) {
+      final idCtrl = TextEditingController(text: s.oauthClientId);
+      final secCtrl = TextEditingController(text: s.oauthClientSecret);
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Google Browser OAuth Setup'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text('Create a free "Desktop app" OAuth Client ID in Google Cloud Console (works on Android, Windows & Linux with zero SHA-1 setup):', style: TextStyle(fontSize: 12.5)),
+              const SizedBox(height: 12),
+              TextField(controller: idCtrl, decoration: const InputDecoration(border: OutlineInputBorder(), labelText: 'OAuth Client ID')),
+              const SizedBox(height: 10),
+              TextField(controller: secCtrl, obscureText: true, decoration: const InputDecoration(border: OutlineInputBorder(), labelText: 'Client Secret (if Desktop type)')),
+            ],
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Save & Sign In')),
+          ],
+        ),
+      );
+      if (ok != true || idCtrl.text.trim().isEmpty) return;
+      s.oauthClientId = idCtrl.text.trim();
+      s.oauthClientSecret = secCtrl.text.trim();
+      await s.save();
+    }
+    await s.signInBrowser(switchAccount: switchAccount);
+  }
+
   void _openAccountSheet(BuildContext context) {
     final s = widget.settings;
     final cs = Theme.of(context).colorScheme;
@@ -422,29 +444,26 @@ class _HomeShellState extends State<HomeShell> {
                       backgroundColor: cs.secondaryContainer,
                       backgroundImage: user?.photoUrl != null ? NetworkImage(user!.photoUrl!) : null,
                       child: user?.photoUrl == null
-                          ? Text((user?.displayName ?? 'L')[0].toUpperCase(), style: TextStyle(color: cs.onSecondaryContainer, fontWeight: FontWeight.bold))
+                          ? Text((user?.name ?? 'L')[0].toUpperCase(), style: TextStyle(color: cs.onSecondaryContainer, fontWeight: FontWeight.bold))
                           : null,
                     ),
-                    title: Text(user?.displayName ?? 'Local Device Mode', style: const TextStyle(fontWeight: FontWeight.w600)),
-                    subtitle: Text(user?.email ?? 'Not signed in · 100% offline'),
+                    title: Text(user?.name ?? 'Local Device Mode', style: const TextStyle(fontWeight: FontWeight.w600)),
+                    subtitle: Text(user?.email ?? 'Browser OAuth · Works on Android/Win/Linux'),
                   ),
                   if (s.authError != null)
                     Container(
                       margin: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                       padding: const EdgeInsets.all(10),
                       decoration: BoxDecoration(color: cs.surfaceContainerHighest, borderRadius: BorderRadius.circular(12)),
-                      child: Text(
-                        'Google Play Services rejected sign-in (Code 10). To enable real Google Sign-In on your own APK, add package "org.openphotos.openphotos" + your build SHA-1 (printed in GitHub Actions log) as an Android OAuth Client in Google Cloud Console.',
-                        style: TextStyle(fontSize: 11.5, color: cs.onSurfaceVariant),
-                      ),
+                      child: Text(s.authError!, style: TextStyle(fontSize: 11.5, color: cs.error)),
                     ),
                   const SizedBox(height: 8),
                   Row(
                     children: [
                       if (user == null)
-                        Expanded(child: FilledButton.icon(onPressed: () async => await s.signInWithGoogle(), icon: const Icon(Icons.login), label: const Text('Sign in with Google')))
+                        Expanded(child: FilledButton.icon(onPressed: () => _triggerBrowserSignIn(), icon: const Icon(Icons.open_in_browser), label: const Text('Sign in via Browser')))
                       else ...[
-                        Expanded(child: FilledButton.tonalIcon(onPressed: () async => await s.switchGoogleAccount(), icon: const Icon(Icons.switch_account_outlined), label: const Text('Switch Account'))),
+                        Expanded(child: FilledButton.tonalIcon(onPressed: () => _triggerBrowserSignIn(switchAccount: true), icon: const Icon(Icons.switch_account_outlined), label: const Text('Switch Account'))),
                         const SizedBox(width: 10),
                         Expanded(child: OutlinedButton.icon(onPressed: () async => await s.signOutGoogle(), icon: const Icon(Icons.logout), label: const Text('Sign out'))),
                       ],
@@ -508,7 +527,7 @@ class _HomeShellState extends State<HomeShell> {
                         backgroundColor: cs.secondaryContainer,
                         backgroundImage: user?.photoUrl != null ? NetworkImage(user!.photoUrl!) : null,
                         child: user?.photoUrl == null
-                            ? Text((user?.displayName ?? 'G')[0].toUpperCase(), style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: cs.onSecondaryContainer))
+                            ? Text((user?.name ?? 'G')[0].toUpperCase(), style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: cs.onSecondaryContainer))
                             : null,
                       ),
                     ),
@@ -731,14 +750,7 @@ class _HomeShellState extends State<HomeShell> {
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
           child: Row(
             children: [
-              ClipOval(
-                child: Container(
-                  width: 34, height: 34,
-                  color: cs.surfaceContainer,
-                  alignment: Alignment.center,
-                  child: thumbItem != null ? _AlbumCoverThumb(item: thumbItem) : AppSvg.icon(svg, size: 19, color: cs.onSurface),
-                ),
-              ),
+              ClipOval(child: Container(width: 34, height: 34, color: cs.surfaceContainer, alignment: Alignment.center, child: thumbItem != null ? _AlbumCoverThumb(item: thumbItem) : AppSvg.icon(svg, size: 19, color: cs.onSurface))),
               const SizedBox(width: 10),
               Expanded(child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w500, fontSize: 14))),
             ],
@@ -751,10 +763,7 @@ class _HomeShellState extends State<HomeShell> {
   Widget _skinnyRow(ColorScheme cs, String svg, String label, VoidCallback onTap) {
     return InkWell(
       onTap: onTap,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 15),
-        child: Row(children: [AppSvg.icon(svg, size: 22, color: cs.onSurfaceVariant), const SizedBox(width: 20), Text(label, style: const TextStyle(fontSize: 15.5))]),
-      ),
+      child: Padding(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 15), child: Row(children: [AppSvg.icon(svg, size: 22, color: cs.onSurfaceVariant), const SizedBox(width: 20), Text(label, style: const TextStyle(fontSize: 15.5))])),
     );
   }
 
@@ -947,7 +956,7 @@ class _MediaTileState extends State<_MediaTile> {
   }
 }
 
-// SWIPEABLE FULLSCREEN BLACK VIEWER + HERO + PINCH/DOUBLE-TAP ZOOM
+// SWIPEABLE FULLSCREEN BLACK VIEWER WITH TRUE PINCH-TO-ZOOM + DOUBLE-TAP ZOOM AT POINT!
 class PhotoViewerScreen extends StatefulWidget {
   final List<MediaItem> items;
   final int initialIndex;
@@ -960,6 +969,7 @@ class PhotoViewerScreen extends StatefulWidget {
 class _PhotoViewerScreenState extends State<PhotoViewerScreen> {
   late final PageController _pageCtrl;
   late int _currentIndex;
+  bool _isZoomed = false;
   final Map<String, File?> _fileCache = {};
 
   @override
@@ -1009,14 +1019,26 @@ class _PhotoViewerScreenState extends State<PhotoViewerScreen> {
       ),
       body: PageView.builder(
         controller: _pageCtrl,
+        physics: _isZoomed ? const NeverScrollableScrollPhysics() : const BouncingScrollPhysics(),
         itemCount: widget.items.length,
-        onPageChanged: (i) { setState(() => _currentIndex = i); _ensureFileLoaded(widget.items[i]); },
+        onPageChanged: (i) {
+          setState(() { _currentIndex = i; _isZoomed = false; });
+          _ensureFileLoaded(widget.items[i]);
+        },
         itemBuilder: (_, i) {
           final m = widget.items[i];
           _ensureFileLoaded(m);
           final f = _fileCache[m.id];
           if (f == null) return const Center(child: CircularProgressIndicator(color: Colors.white));
-          return Hero(tag: 'photo_${m.id}', child: _ZoomableImagePage(file: f));
+          return Hero(
+            tag: 'photo_${m.id}',
+            child: _ZoomableImagePage(
+              file: f,
+              onZoomChanged: (zoomed) {
+                if (zoomed != _isZoomed) setState(() => _isZoomed = zoomed);
+              },
+            ),
+          );
         },
       ),
       bottomNavigationBar: SafeArea(
@@ -1041,24 +1063,57 @@ class _PhotoViewerScreenState extends State<PhotoViewerScreen> {
 
 class _ZoomableImagePage extends StatefulWidget {
   final File file;
-  const _ZoomableImagePage({required this.file});
+  final ValueChanged<bool> onZoomChanged;
+  const _ZoomableImagePage({required this.file, required this.onZoomChanged});
   @override
   State<_ZoomableImagePage> createState() => _ZoomableImagePageState();
 }
 
 class _ZoomableImagePageState extends State<_ZoomableImagePage> {
   final TransformationController _ctrl = TransformationController();
+  Offset _doubleTapPos = Offset.zero;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl.addListener(() {
+      widget.onZoomChanged(_ctrl.value.getMaxScaleOnAxis() > 1.05);
+    });
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
     return GestureDetector(
-      onDoubleTap: () => setState(() => _ctrl.value = _ctrl.value != Matrix4.identity() ? Matrix4.identity() : (Matrix4.identity()..scale(2.5))),
-      child: InteractiveViewer(transformationController: _ctrl, minScale: 1.0, maxScale: 5.0, child: Center(child: Image.file(widget.file, fit: BoxFit.contain))),
+      onDoubleTapDown: (d) => _doubleTapPos = d.localPosition,
+      onDoubleTap: () {
+        if (_ctrl.value.getMaxScaleOnAxis() > 1.05) {
+          _ctrl.value = Matrix4.identity();
+        } else {
+          final x = -_doubleTapPos.dx * 1.6;
+          final y = -_doubleTapPos.dy * 1.6;
+          _ctrl.value = Matrix4.identity()..translate(x, y)..scale(2.6);
+        }
+      },
+      child: InteractiveViewer(
+        transformationController: _ctrl,
+        minScale: 1.0,
+        maxScale: 6.0,
+        panEnabled: true,
+        scaleEnabled: true,
+        child: SizedBox.expand(child: Image.file(widget.file, fit: BoxFit.contain)),
+      ),
     );
   }
 }
 
 // =========================================================================
-// COMPLETE PHOTO EDITOR WITH FULL UNDO/REDO + EDITABLE/DRAGGABLE MARKUP
+// COMPLETE PHOTO EDITOR WITH UNDO/REDO + EDITABLE & DRAGGABLE MARKUP
 // =========================================================================
 class _Stroke {
   List<Offset> points;
@@ -1087,16 +1142,7 @@ class _EditSnapshot {
   final String activeFilter;
   final List<_Stroke> strokes;
   final List<_TextOverlay> texts;
-  _EditSnapshot({
-    required this.vals,
-    required this.quarterTurns,
-    required this.mirror,
-    required this.straighten,
-    required this.aspect,
-    required this.activeFilter,
-    required this.strokes,
-    required this.texts,
-  });
+  _EditSnapshot({required this.vals, required this.quarterTurns, required this.mirror, required this.straighten, required this.aspect, required this.activeFilter, required this.strokes, required this.texts});
 }
 
 class _MarkupPainter extends CustomPainter {
@@ -1107,9 +1153,7 @@ class _MarkupPainter extends CustomPainter {
     for (final s in strokes) {
       if (s.points.length < 2) continue;
       final p = Paint()..color = s.color..strokeWidth = s.width..strokeCap = StrokeCap.round..style = PaintingStyle.stroke;
-      for (int i = 0; i < s.points.length - 1; i++) {
-        canvas.drawLine(s.points[i] + s.offset, s.points[i + 1] + s.offset, p);
-      }
+      for (int i = 0; i < s.points.length - 1; i++) { canvas.drawLine(s.points[i] + s.offset, s.points[i + 1] + s.offset, p); }
     }
   }
   @override
@@ -1126,7 +1170,7 @@ class PhotoEditorScreen extends StatefulWidget {
 class _PhotoEditorScreenState extends State<PhotoEditorScreen> {
   String _cat = 'adjust';
   String _activeTool = 'Brightness';
-  String _markupMode = 'Pen'; // Pen, Marker, Highlighter, Move
+  String _markupMode = 'Pen';
   Color _markupColor = const Color(0xFFF0BD68);
   double _brushSize = 5.0;
   double _brushOpacity = 1.0;
@@ -1149,49 +1193,11 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen> {
   final List<_EditSnapshot> _undoStack = [];
   final List<_EditSnapshot> _redoStack = [];
 
-  _EditSnapshot _captureSnapshot() => _EditSnapshot(
-    vals: Map<String, double>.from(_vals),
-    quarterTurns: _quarterTurns,
-    mirror: _mirror,
-    straighten: _straighten,
-    aspect: _aspect,
-    activeFilter: _activeFilter,
-    strokes: _strokes.map((s) => s.clone()).toList(),
-    texts: _texts.map((t) => t.clone()).toList(),
-  );
-
-  void _pushUndo() {
-    _undoStack.add(_captureSnapshot());
-    if (_undoStack.length > 40) _undoStack.removeAt(0);
-    _redoStack.clear();
-  }
-
-  void _restoreSnapshot(_EditSnapshot snap) {
-    _vals = Map<String, double>.from(snap.vals);
-    _quarterTurns = snap.quarterTurns;
-    _mirror = snap.mirror;
-    _straighten = snap.straighten;
-    _aspect = snap.aspect;
-    _activeFilter = snap.activeFilter;
-    _strokes = snap.strokes.map((s) => s.clone()).toList();
-    _texts = snap.texts.map((t) => t.clone()).toList();
-  }
-
-  void _undo() {
-    if (_undoStack.isEmpty) return;
-    setState(() {
-      _redoStack.add(_captureSnapshot());
-      _restoreSnapshot(_undoStack.removeLast());
-    });
-  }
-
-  void _redo() {
-    if (_redoStack.isEmpty) return;
-    setState(() {
-      _undoStack.add(_captureSnapshot());
-      _restoreSnapshot(_redoStack.removeLast());
-    });
-  }
+  _EditSnapshot _captureSnapshot() => _EditSnapshot(vals: Map<String, double>.from(_vals), quarterTurns: _quarterTurns, mirror: _mirror, straighten: _straighten, aspect: _aspect, activeFilter: _activeFilter, strokes: _strokes.map((s) => s.clone()).toList(), texts: _texts.map((t) => t.clone()).toList());
+  void _pushUndo() { _undoStack.add(_captureSnapshot()); if (_undoStack.length > 40) _undoStack.removeAt(0); _redoStack.clear(); }
+  void _restoreSnapshot(_EditSnapshot snap) { _vals = Map<String, double>.from(snap.vals); _quarterTurns = snap.quarterTurns; _mirror = snap.mirror; _straighten = snap.straighten; _aspect = snap.aspect; _activeFilter = snap.activeFilter; _strokes = snap.strokes.map((s) => s.clone()).toList(); _texts = snap.texts.map((t) => t.clone()).toList(); }
+  void _undo() { if (_undoStack.isEmpty) return; setState(() { _redoStack.add(_captureSnapshot()); _restoreSnapshot(_undoStack.removeLast()); }); }
+  void _redo() { if (_redoStack.isEmpty) return; setState(() { _undoStack.add(_captureSnapshot()); _restoreSnapshot(_redoStack.removeLast()); }); }
 
   List<double> _buildColorMatrix() {
     double b = (_vals['Brightness']! + _vals['Portrait Light']! * 0.6 + _vals['Highlights']! * 0.4 + _vals['White point']! * 0.3 - _vals['Black point']! * 0.3) * 1.1;
@@ -1207,15 +1213,8 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen> {
     else if (_activeFilter == 'Ember') { rShift += 28; b += 8; }
     else if (_activeFilter == 'Airy') { b += 18; bShift += 15; }
     final t = (1.0 - c) * 128.0 + b;
-    final sr = (1 - s) * 0.2126;
-    final sg = (1 - s) * 0.7152;
-    final sb = (1 - s) * 0.0722;
-    return [
-      c * (sr + s), c * sg, c * sb, 0, t + rShift,
-      c * sr, c * (sg + s), c * sb, 0, t + gShift,
-      c * sr, c * sg, c * (sb + s), 0, t + bShift,
-      0, 0, 0, 1, 0,
-    ];
+    final sr = (1 - s) * 0.2126; final sg = (1 - s) * 0.7152; final sb = (1 - s) * 0.0722;
+    return [c * (sr + s), c * sg, c * sb, 0, t + rShift, c * sr, c * (sg + s), c * sb, 0, t + gShift, c * sr, c * sg, c * (sb + s), 0, t + bShift, 0, 0, 0, 1, 0];
   }
 
   Future<void> _editOrAddText({_TextOverlay? existing}) async {
@@ -1232,30 +1231,12 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen> {
             children: [
               TextField(controller: ctrl, autofocus: true, decoration: const InputDecoration(hintText: 'Type text...')),
               const SizedBox(height: 12),
-              Row(
-                children: [
-                  const Text('Size', style: TextStyle(fontSize: 12)),
-                  Expanded(child: Slider(value: size, min: 14, max: 44, onChanged: (v) => setDlg(() => size = v))),
-                ],
-              ),
-              Wrap(
-                spacing: 8,
-                children: const [Color(0xFFF0BD68), Colors.white, Colors.black, Colors.redAccent, Colors.lightBlueAccent, Colors.greenAccent, Colors.purpleAccent]
-                    .map((c) => GestureDetector(onTap: () => setDlg(() => col = c), child: CircleAvatar(radius: 13, backgroundColor: c, child: col.value == c.value ? const Icon(Icons.check, size: 14, color: Colors.grey) : null)))
-                    .toList(),
-              ),
+              Row(children: [const Text('Size', style: TextStyle(fontSize: 12)), Expanded(child: Slider(value: size, min: 14, max: 44, onChanged: (v) => setDlg(() => size = v)))]),
+              Wrap(spacing: 8, children: const [Color(0xFFF0BD68), Colors.white, Colors.black, Colors.redAccent, Colors.lightBlueAccent, Colors.greenAccent, Colors.purpleAccent].map((c) => GestureDetector(onTap: () => setDlg(() => col = c), child: CircleAvatar(radius: 13, backgroundColor: c, child: col.value == c.value ? const Icon(Icons.check, size: 14, color: Colors.grey) : null))).toList()),
             ],
           ),
           actions: [
-            if (existing != null)
-              TextButton(
-                onPressed: () {
-                  _pushUndo();
-                  setState(() => _texts.remove(existing));
-                  Navigator.pop(ctx, false);
-                },
-                child: const Text('Delete', style: TextStyle(color: Colors.redAccent)),
-              ),
+            if (existing != null) TextButton(onPressed: () { _pushUndo(); setState(() => _texts.remove(existing)); Navigator.pop(ctx, false); }, child: const Text('Delete', style: TextStyle(color: Colors.redAccent))),
             TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
             FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Apply')),
           ],
@@ -1265,13 +1246,8 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen> {
     if (ok == true && ctrl.text.trim().isNotEmpty) {
       _pushUndo();
       setState(() {
-        if (existing != null) {
-          existing.text = ctrl.text.trim();
-          existing.color = col;
-          existing.fontSize = size;
-        } else {
-          _texts.add(_TextOverlay(ctrl.text.trim(), col, size, const Offset(80, 120)));
-        }
+        if (existing != null) { existing.text = ctrl.text.trim(); existing.color = col; existing.fontSize = size; }
+        else { _texts.add(_TextOverlay(ctrl.text.trim(), col, size, const Offset(80, 120))); }
       });
     }
   }
@@ -1289,37 +1265,10 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen> {
         foregroundColor: Colors.white,
         leading: IconButton(icon: const Icon(Icons.close), onPressed: () => Navigator.pop(context)),
         actions: [
-          IconButton(
-            icon: Icon(Icons.undo, color: _undoStack.isNotEmpty ? Colors.white : Colors.white24),
-            tooltip: 'Undo edit',
-            onPressed: _undoStack.isNotEmpty ? _undo : null,
-          ),
-          IconButton(
-            icon: Icon(Icons.redo, color: _redoStack.isNotEmpty ? Colors.white : Colors.white24),
-            tooltip: 'Redo edit',
-            onPressed: _redoStack.isNotEmpty ? _redo : null,
-          ),
-          TextButton(
-            onPressed: () {
-              _pushUndo();
-              setState(() {
-                for (final k in _vals.keys) { _vals[k] = 0; }
-                _quarterTurns = 0; _mirror = false; _straighten = 0; _activeFilter = 'None'; _strokes.clear(); _texts.clear();
-              });
-            },
-            child: const Text('Reset', style: TextStyle(color: Colors.white70)),
-          ),
-          Padding(
-            padding: const EdgeInsets.only(right: 10),
-            child: FilledButton(
-              style: FilledButton.styleFrom(backgroundColor: const Color(0xFFF0BD68), foregroundColor: const Color(0xFF1A1108)),
-              onPressed: () {
-                ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Edits applied')));
-                Navigator.pop(context);
-              },
-              child: const Text('Save'),
-            ),
-          ),
+          IconButton(icon: Icon(Icons.undo, color: _undoStack.isNotEmpty ? Colors.white : Colors.white24), onPressed: _undoStack.isNotEmpty ? _undo : null),
+          IconButton(icon: Icon(Icons.redo, color: _redoStack.isNotEmpty ? Colors.white : Colors.white24), onPressed: _redoStack.isNotEmpty ? _redo : null),
+          TextButton(onPressed: () { _pushUndo(); setState(() { for (final k in _vals.keys) { _vals[k] = 0; } _quarterTurns = 0; _mirror = false; _straighten = 0; _activeFilter = 'None'; _strokes.clear(); _texts.clear(); }); }, child: const Text('Reset', style: TextStyle(color: Colors.white70))),
+          Padding(padding: const EdgeInsets.only(right: 10), child: FilledButton(style: FilledButton.styleFrom(backgroundColor: const Color(0xFFF0BD68), foregroundColor: const Color(0xFF1A1108)), onPressed: () { ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Edits applied'))); Navigator.pop(context); }, child: const Text('Save'))),
         ],
       ),
       body: Column(
@@ -1332,14 +1281,7 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen> {
                 _circleBtn(Icons.straighten, () => setState(() { _cat = 'crop'; _activeTool = 'Straighten'; })),
                 Row(
                   children: [
-                    GestureDetector(
-                      onTap: () {
-                        _pushUndo();
-                        const map = {'Free': '1:1', '1:1': '4:3', '4:3': '16:9', '16:9': 'Free'};
-                        setState(() => _aspect = map[_aspect]!);
-                      },
-                      child: Container(padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8), decoration: BoxDecoration(color: const Color(0xFF271E15), borderRadius: BorderRadius.circular(20)), child: Text(_aspect, style: const TextStyle(color: Colors.white, fontSize: 12))),
-                    ),
+                    GestureDetector(onTap: () { _pushUndo(); const map = {'Free': '1:1', '1:1': '4:3', '4:3': '16:9', '16:9': 'Free'}; setState(() => _aspect = map[_aspect]!); }, child: Container(padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8), decoration: BoxDecoration(color: const Color(0xFF271E15), borderRadius: BorderRadius.circular(20)), child: Text(_aspect, style: const TextStyle(color: Colors.white, fontSize: 12)))),
                     const SizedBox(width: 8),
                     _circleBtn(Icons.flip, () { _pushUndo(); setState(() => _mirror = !_mirror); }),
                     const SizedBox(width: 8),
@@ -1349,73 +1291,43 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen> {
               ],
             ),
           ),
-
-          // Interactive Photo + Draggable Markup Canvas
           Expanded(
             child: Center(
               child: Padding(
                 padding: const EdgeInsets.all(14),
                 child: GestureDetector(
-                  onPanStart: _cat == 'markup'
-                      ? (d) {
-                          _pushUndo();
-                          if (_markupMode != 'Move') {
-                            final alpha = _markupMode == 'Highlighter'
-                                ? (_brushOpacity * 0.45)
-                                : _markupMode == 'Marker'
-                                    ? (_brushOpacity * 0.8)
-                                    : _brushOpacity;
-                            final w = _markupMode == 'Highlighter' ? (_brushSize * 2.6) : _markupMode == 'Marker' ? (_brushSize * 1.6) : _brushSize;
-                            setState(() => _strokes.add(_Stroke([d.localPosition], _markupColor.withAlpha((alpha * 255).round().clamp(25, 255)), w)));
-                          }
-                        }
-                      : null,
-                  onPanUpdate: _cat == 'markup'
-                      ? (d) {
-                          setState(() {
-                            if (_markupMode == 'Move' && _strokes.isNotEmpty) {
-                              _strokes.last.offset += d.delta;
-                            } else if (_markupMode != 'Move' && _strokes.isNotEmpty) {
-                              _strokes.last.points.add(d.localPosition);
-                            }
-                          });
-                        }
-                      : null,
+                  onPanStart: _cat == 'markup' ? (d) {
+                    _pushUndo();
+                    if (_markupMode != 'Move') {
+                      final alpha = _markupMode == 'Highlighter' ? (_brushOpacity * 0.45) : _markupMode == 'Marker' ? (_brushOpacity * 0.8) : _brushOpacity;
+                      final w = _markupMode == 'Highlighter' ? (_brushSize * 2.6) : _markupMode == 'Marker' ? (_brushSize * 1.6) : _brushSize;
+                      setState(() => _strokes.add(_Stroke([d.localPosition], _markupColor.withAlpha((alpha * 255).round().clamp(25, 255)), w)));
+                    }
+                  } : null,
+                  onPanUpdate: _cat == 'markup' ? (d) {
+                    setState(() {
+                      if (_markupMode == 'Move' && _strokes.isNotEmpty) { _strokes.last.offset += d.delta; }
+                      else if (_markupMode != 'Move' && _strokes.isNotEmpty) { _strokes.last.points.add(d.localPosition); }
+                    });
+                  } : null,
                   child: Stack(
                     alignment: Alignment.center,
                     children: [
                       Transform(
                         alignment: Alignment.center,
                         transform: Matrix4.identity()..rotateZ(_straighten * 3.14159 / 180)..scale(_mirror ? -1.0 : 1.0, 1.0),
-                        child: RotatedBox(
-                          quarterTurns: _quarterTurns,
-                          child: ImageFiltered(
-                            imageFilter: ui.ImageFilter.blur(sigmaX: blurSigma, sigmaY: blurSigma),
-                            child: ColorFiltered(colorFilter: ColorFilter.matrix(_buildColorMatrix()), child: Image.file(widget.file, fit: BoxFit.contain)),
-                          ),
-                        ),
+                        child: RotatedBox(quarterTurns: _quarterTurns, child: ImageFiltered(imageFilter: ui.ImageFilter.blur(sigmaX: blurSigma, sigmaY: blurSigma), child: ColorFiltered(colorFilter: ColorFilter.matrix(_buildColorMatrix()), child: Image.file(widget.file, fit: BoxFit.contain)))),
                       ),
-                      if (vignette > 0.01)
-                        Positioned.fill(
-                          child: IgnorePointer(
-                            child: DecoratedBox(decoration: BoxDecoration(gradient: RadialGradient(colors: [Colors.transparent, Colors.black.withAlpha((vignette * 190).round())], stops: const [0.45, 1.0]))),
-                          ),
-                        ),
+                      if (vignette > 0.01) Positioned.fill(child: IgnorePointer(child: DecoratedBox(decoration: BoxDecoration(gradient: RadialGradient(colors: [Colors.transparent, Colors.black.withAlpha((vignette * 190).round())], stops: const [0.45, 1.0]))))),
                       if (_strokes.isNotEmpty) Positioned.fill(child: IgnorePointer(child: CustomPaint(painter: _MarkupPainter(_strokes)))),
-                      // Draggable & Tap-to-Edit Text Overlays!
                       for (final txt in _texts)
                         Positioned(
-                          left: txt.position.dx,
-                          top: txt.position.dy,
+                          left: txt.position.dx, top: txt.position.dy,
                           child: GestureDetector(
                             onTap: () => _editOrAddText(existing: txt),
                             onPanStart: (_) => _pushUndo(),
                             onPanUpdate: (d) => setState(() => txt.position += d.delta),
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                              decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(8), border: Border.all(color: Colors.white24)),
-                              child: Text(txt.text, style: TextStyle(color: txt.color, fontSize: txt.fontSize, fontWeight: FontWeight.bold)),
-                            ),
+                            child: Container(padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4), decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(8), border: Border.all(color: Colors.white24)), child: Text(txt.text, style: TextStyle(color: txt.color, fontSize: txt.fontSize, fontWeight: FontWeight.bold))),
                           ),
                         ),
                     ],
@@ -1424,61 +1336,28 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen> {
               ),
             ),
           ),
-
-          // Markup Color, Brush Size & Intensity Controls
           if (_cat == 'markup')
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
               child: Column(
                 children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: const [Color(0xFFF0BD68), Colors.white, Colors.black, Colors.redAccent, Colors.lightBlueAccent, Colors.greenAccent, Colors.yellowAccent, Colors.purpleAccent]
-                        .map((c) => GestureDetector(
-                              onTap: () => setState(() => _markupColor = c),
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(horizontal: 4),
-                                child: CircleAvatar(radius: 12, backgroundColor: c, child: _markupColor.value == c.value ? const Icon(Icons.check, size: 13, color: Colors.grey) : null),
-                              ),
-                            ))
-                        .toList(),
-                  ),
-                  Row(
-                    children: [
-                      const Text('Size', style: TextStyle(color: Colors.white70, fontSize: 11)),
-                      Expanded(child: Slider(value: _brushSize, min: 2, max: 24, activeColor: const Color(0xFFF0BD68), onChanged: (v) => setState(() => _brushSize = v))),
-                      const Text('Intensity', style: TextStyle(color: Colors.white70, fontSize: 11)),
-                      Expanded(child: Slider(value: _brushOpacity, min: 0.2, max: 1.0, activeColor: const Color(0xFFF0BD68), onChanged: (v) => setState(() => _brushOpacity = v))),
-                    ],
-                  ),
+                  Row(mainAxisAlignment: MainAxisAlignment.center, children: const [Color(0xFFF0BD68), Colors.white, Colors.black, Colors.redAccent, Colors.lightBlueAccent, Colors.greenAccent, Colors.yellowAccent, Colors.purpleAccent].map((c) => GestureDetector(onTap: () => setState(() => _markupColor = c), child: Padding(padding: const EdgeInsets.symmetric(horizontal: 4), child: CircleAvatar(radius: 12, backgroundColor: c, child: _markupColor.value == c.value ? const Icon(Icons.check, size: 13, color: Colors.grey) : null)))).toList()),
+                  Row(children: [const Text('Size', style: TextStyle(color: Colors.white70, fontSize: 11)), Expanded(child: Slider(value: _brushSize, min: 2, max: 24, activeColor: const Color(0xFFF0BD68), onChanged: (v) => setState(() => _brushSize = v))), const Text('Intensity', style: TextStyle(color: Colors.white70, fontSize: 11)), Expanded(child: Slider(value: _brushOpacity, min: 0.2, max: 1.0, activeColor: const Color(0xFFF0BD68), onChanged: (v) => setState(() => _brushOpacity = v)))]),
                 ],
               ),
             ),
-
           if (showSlider)
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 20),
               child: Row(
                 children: [
                   Text(_activeTool, style: const TextStyle(color: Colors.white70, fontSize: 12)),
-                  Expanded(
-                    child: Slider(
-                      value: _activeTool == 'Straighten' ? _straighten : (_vals[_activeTool] ?? 0),
-                      min: _activeTool == 'Straighten' ? -45 : -100,
-                      max: _activeTool == 'Straighten' ? 45 : 100,
-                      activeColor: const Color(0xFFF0BD68),
-                      inactiveColor: const Color(0xFF3D2E20),
-                      onChangeStart: (_) => _pushUndo(),
-                      onChanged: (v) => setState(() { if (_activeTool == 'Straighten') { _straighten = v; } else { _vals[_activeTool] = v; } }),
-                    ),
-                  ),
+                  Expanded(child: Slider(value: _activeTool == 'Straighten' ? _straighten : (_vals[_activeTool] ?? 0), min: _activeTool == 'Straighten' ? -45 : -100, max: _activeTool == 'Straighten' ? 45 : 100, activeColor: const Color(0xFFF0BD68), inactiveColor: const Color(0xFF3D2E20), onChangeStart: (_) => _pushUndo(), onChanged: (v) => setState(() { if (_activeTool == 'Straighten') { _straighten = v; } else { _vals[_activeTool] = v; } }))),
                   SizedBox(width: 36, child: Text('${(_activeTool == 'Straighten' ? _straighten : (_vals[_activeTool] ?? 0)).round()}', style: const TextStyle(color: Color(0xFFF0BD68), fontSize: 12))),
                 ],
               ),
             ),
-
           SizedBox(height: 92, child: _buildToolStrip()),
-
           SafeArea(
             child: SingleChildScrollView(
               scrollDirection: Axis.horizontal,
@@ -1489,16 +1368,8 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen> {
                     Padding(
                       padding: const EdgeInsets.only(right: 6),
                       child: GestureDetector(
-                        onTap: () => setState(() {
-                          _cat = c;
-                          if (c == 'adjust') _activeTool = 'Brightness';
-                          if (c == 'actions') _activeTool = 'Portrait blur';
-                        }),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                          decoration: BoxDecoration(borderRadius: BorderRadius.circular(24), border: _cat == c ? Border.all(color: Colors.white, width: 1.2) : null),
-                          child: Text(c[0].toUpperCase() + c.substring(1), style: TextStyle(color: _cat == c ? Colors.white : Colors.white60, fontWeight: _cat == c ? FontWeight.w600 : FontWeight.w400, fontSize: 13)),
-                        ),
+                        onTap: () => setState(() { _cat = c; if (c == 'adjust') _activeTool = 'Brightness'; if (c == 'actions') _activeTool = 'Portrait blur'; }),
+                        child: Container(padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8), decoration: BoxDecoration(borderRadius: BorderRadius.circular(24), border: _cat == c ? Border.all(color: Colors.white, width: 1.2) : null), child: Text(c[0].toUpperCase() + c.substring(1), style: TextStyle(color: _cat == c ? Colors.white : Colors.white60, fontWeight: _cat == c ? FontWeight.w600 : FontWeight.w400, fontSize: 13))),
                       ),
                     ),
                 ],
@@ -1511,27 +1382,7 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen> {
   }
 
   Widget _circleBtn(IconData icon, VoidCallback onTap) => GestureDetector(onTap: onTap, child: Container(width: 38, height: 38, decoration: const BoxDecoration(color: Color(0xFF271E15), shape: BoxShape.circle), child: Icon(icon, color: Colors.white, size: 19)));
-
-  Widget _toolBox(String label, IconData icon, bool active, VoidCallback onTap) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Padding(
-        padding: const EdgeInsets.only(right: 10),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(label, style: TextStyle(color: active ? const Color(0xFFF0BD68) : Colors.white, fontSize: 11.5)),
-            const SizedBox(height: 6),
-            Container(
-              width: 78, height: 54,
-              decoration: BoxDecoration(color: active ? const Color(0xFF3D2B16) : const Color(0xFF271E15), borderRadius: BorderRadius.circular(14), border: active ? Border.all(color: const Color(0xFFF0BD68), width: 1.2) : null),
-              child: Icon(icon, color: active ? const Color(0xFFF0BD68) : Colors.white, size: 22),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
+  Widget _toolBox(String label, IconData icon, bool active, VoidCallback onTap) => GestureDetector(onTap: onTap, child: Padding(padding: const EdgeInsets.only(right: 10), child: Column(mainAxisSize: MainAxisSize.min, children: [Text(label, style: TextStyle(color: active ? const Color(0xFFF0BD68) : Colors.white, fontSize: 11.5)), const SizedBox(height: 6), Container(width: 78, height: 54, decoration: BoxDecoration(color: active ? const Color(0xFF3D2B16) : const Color(0xFF271E15), borderRadius: BorderRadius.circular(14), border: active ? Border.all(color: const Color(0xFFF0BD68), width: 1.2) : null), child: Icon(icon, color: active ? const Color(0xFFF0BD68) : Colors.white, size: 22))])));
 
   Widget _buildToolStrip() {
     if (_cat == 'auto') {
@@ -1589,12 +1440,14 @@ class SettingsScreen extends StatefulWidget {
 
 class _SettingsScreenState extends State<SettingsScreen> {
   late final TextEditingController _keyCtrl;
-  late final TextEditingController _oauthCtrl;
+  late final TextEditingController _oauthIdCtrl;
+  late final TextEditingController _oauthSecCtrl;
   @override
   void initState() {
     super.initState();
     _keyCtrl = TextEditingController(text: widget.settings.aiApiKey);
-    _oauthCtrl = TextEditingController(text: widget.settings.googleServerClientId);
+    _oauthIdCtrl = TextEditingController(text: widget.settings.oauthClientId);
+    _oauthSecCtrl = TextEditingController(text: widget.settings.oauthClientSecret);
   }
 
   @override
@@ -1632,9 +1485,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
           SwitchListTile(title: const Text('Memories notifications'), value: s.notifMemories, onChanged: (v) { setState(() => s.notifMemories = v); s.save(); }),
           SwitchListTile(title: const Text('Suggested sharing alerts'), value: s.notifSharing, onChanged: (v) { setState(() => s.notifSharing = v); s.save(); }),
           const Divider(height: 28),
-          const Text('Google Sign-In OAuth (Optional)', style: TextStyle(fontWeight: FontWeight.w600)),
+          const Text('Google Browser OAuth (Android / Win / Linux)', style: TextStyle(fontWeight: FontWeight.w600)),
           const SizedBox(height: 8),
-          TextField(controller: _oauthCtrl, decoration: const InputDecoration(border: OutlineInputBorder(), labelText: 'Google Web OAuth Client ID (optional)'), onChanged: (v) { s.googleServerClientId = v.trim(); s.save(); }),
+          TextField(controller: _oauthIdCtrl, decoration: const InputDecoration(border: OutlineInputBorder(), labelText: 'OAuth Client ID (Desktop type)'), onChanged: (v) { s.oauthClientId = v.trim(); s.save(); }),
+          const SizedBox(height: 8),
+          TextField(controller: _oauthSecCtrl, obscureText: true, decoration: const InputDecoration(border: OutlineInputBorder(), labelText: 'OAuth Client Secret (optional)'), onChanged: (v) { s.oauthClientSecret = v.trim(); s.save(); }),
           const Divider(height: 28),
           const Text('AI Provider (Real API Key)', style: TextStyle(fontWeight: FontWeight.w600)),
           const SizedBox(height: 8),
