@@ -14,6 +14,7 @@ import 'svg_icons.dart';
 
 const String _envOAuthClientId = String.fromEnvironment('GOOGLE_OAUTH_CLIENT_ID', defaultValue: '');
 const String _envOAuthClientSecret = String.fromEnvironment('GOOGLE_OAUTH_CLIENT_SECRET', defaultValue: '');
+const MethodChannel _sysChannel = MethodChannel('org.openphotos/system');
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -75,7 +76,7 @@ class AppSettings extends ChangeNotifier {
   String bgMode = 'default';
   String liquidEngine = 'vitro';
   String glassScope = 'hover';
-  Set<String> glassCustomElements = {'hover_nav', 'hover_date', 'viewer'};
+  Set<String> glassCustomElements = {'hover_nav', 'hover_date', 'appbar', 'viewer'};
   double kyantBlur = 20.0;
   double kyantRefraction = 0.55;
   double kyantDispersion = 0.45;
@@ -84,10 +85,14 @@ class AppSettings extends ChangeNotifier {
   double kyantTintOpacity = 0.24;
   String wallpaperPath = '';
   double wallpaperDim = 0.28;
+  String glassBorderStyle = 'ios';
+  bool askWhenDeleting = true;
+  int deleteAskThreshold = 50;
 
   GlassConfig get glassConfig => GlassConfig(
     bgMode: bgMode,
     liquidEngine: liquidEngine,
+    borderStyle: glassBorderStyle,
     scope: glassScope,
     customElements: glassCustomElements,
     kyantBlur: kyantBlur,
@@ -133,7 +138,7 @@ class AppSettings extends ChangeNotifier {
     bgMode = p.getString('bgMode') ?? 'default';
     liquidEngine = p.getString('liquidEngine') ?? 'vitro';
     glassScope = p.getString('glassScope') ?? 'hover';
-    glassCustomElements = (p.getStringList('glassCustomElements') ?? ['hover_nav', 'hover_date', 'viewer']).toSet();
+    glassCustomElements = (p.getStringList('glassCustomElements') ?? ['hover_nav', 'hover_date', 'appbar', 'viewer']).toSet();
     kyantBlur = p.getDouble('kyantBlur') ?? 20.0;
     kyantRefraction = p.getDouble('kyantRefraction') ?? 0.55;
     kyantDispersion = p.getDouble('kyantDispersion') ?? 0.45;
@@ -142,6 +147,9 @@ class AppSettings extends ChangeNotifier {
     kyantTintOpacity = p.getDouble('kyantTintOpacity') ?? 0.24;
     wallpaperPath = p.getString('wallpaperPath') ?? '';
     wallpaperDim = p.getDouble('wallpaperDim') ?? 0.28;
+    glassBorderStyle = p.getString('glassBorderStyle') ?? 'ios';
+    askWhenDeleting = p.getBool('askWhenDeleting') ?? true;
+    deleteAskThreshold = p.getInt('deleteAskThreshold') ?? 50;
     showDatesInGrid = p.getBool('showDatesInGrid') ?? false;
     stackSimilarPhotos = p.getBool('stackSimilarPhotos') ?? true;
     featurePhotos = p.getBool('featurePhotos') ?? true;
@@ -225,6 +233,9 @@ class AppSettings extends ChangeNotifier {
     await p.setDouble('kyantTintOpacity', kyantTintOpacity);
     await p.setString('wallpaperPath', wallpaperPath);
     await p.setDouble('wallpaperDim', wallpaperDim);
+    await p.setString('glassBorderStyle', glassBorderStyle);
+    await p.setBool('askWhenDeleting', askWhenDeleting);
+    await p.setInt('deleteAskThreshold', deleteAskThreshold);
     await p.setBool('showDatesInGrid', showDatesInGrid);
     await p.setBool('stackSimilarPhotos', stackSimilarPhotos);
     await p.setBool('featurePhotos', featurePhotos);
@@ -473,18 +484,57 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   }
 
   Future<void> _moveItemsToSystemTrash(List<String> ids) async {
+    if (ids.isEmpty) return;
+    final s = widget.settings;
+    if (s.askWhenDeleting && ids.length > s.deleteAskThreshold && mounted) {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text('Move ${ids.length} items to Trash?'),
+          content: Text('You are deleting more than ${s.deleteAskThreshold} items at once. They will be moved to Trash.'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Move to Trash')),
+          ],
+        ),
+      );
+      if (ok != true) return;
+    }
+
     if (Platform.isAndroid) {
       final entities = _allItems.where((m) => ids.contains(m.id) && m.asset != null).map((m) => m.asset!).toList();
       if (entities.isNotEmpty) {
         try {
-          await PhotoManager.editor.android.moveToTrash(entities);
-          await _loadDeviceMedia(silent: true);
-          return;
-        } catch (_) {}
+          final trashedIds = await PhotoManager.editor.android.moveToTrash(entities);
+          if (trashedIds.isNotEmpty) {
+            if (mounted) {
+              setState(() {
+                _allItems.removeWhere((m) => trashedIds.contains(m.id) || ids.contains(m.id));
+              });
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(content: Text('Moved ${trashedIds.length} item(s) to system Trash')),
+              );
+            }
+            await _loadDeviceMedia(silent: true);
+            return;
+          }
+        } catch (e) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text('System Trash failed ($e) — grant Media Management in Settings')),
+            );
+          }
+        }
       }
     }
-    widget.settings.trashed.addAll(ids);
-    widget.settings.save();
+    s.trashed.addAll(ids);
+    await s.save();
+    if (mounted) {
+      setState(() {});
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Moved ${ids.length} item(s) to Trash')),
+      );
+    }
   }
 
   void _openLayoutSheet(BuildContext context) {
@@ -886,13 +936,10 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
                   ],
                 ),
               ),
-            Padding(
-              padding: EdgeInsets.only(top: (widget.settings.glassConfig.appliesTo('appbar') || widget.settings.wallpaperPath.isNotEmpty) ? MediaQuery.of(context).padding.top + kToolbarHeight : 0),
-              child: AnimatedSwitcher(
-                duration: const Duration(milliseconds: 220),
-                switchInCurve: Curves.easeOutCubic,
-                child: KeyedSubtree(key: ValueKey('$_navIndex-$_openAlbum-$_loading-${widget.settings.layoutMode}'), child: _buildBody(cs)),
-              ),
+            AnimatedSwitcher(
+              duration: const Duration(milliseconds: 220),
+              switchInCurve: Curves.easeOutCubic,
+              child: KeyedSubtree(key: ValueKey('$_navIndex-$_openAlbum-$_loading-${widget.settings.layoutMode}'), child: _buildBody(cs)),
             ),
             if (isNew)
               Positioned(
@@ -1057,10 +1104,14 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     final cols = widget.settings.gridColumns;
     final screenW = MediaQuery.of(context).size.width;
     final tileH = (screenW - (cols - 1) * 2.0) / cols;
+    final topInset = (widget.settings.glassConfig.appliesTo('appbar') || widget.settings.wallpaperPath.isNotEmpty)
+        ? MediaQuery.of(context).padding.top + kToolbarHeight
+        : 0.0;
 
     if (!isNew) {
       return CustomScrollView(
         slivers: [
+          if (topInset > 0) SliverToBoxAdapter(child: SizedBox(height: topInset)),
           for (final entry in grouped.entries) ...[
             SliverToBoxAdapter(
               child: Padding(
@@ -1108,7 +1159,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     }
 
     void updateActiveDate(double offset) {
-      double y = 52.0;
+      double y = topInset + 52.0;
       final hdrH = widget.settings.showDatesInGrid ? 44.0 : 0.0;
       for (final entry in grouped.entries) {
         final rows = (entry.value.length / cols).ceil();
@@ -1140,7 +1191,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
           child: CustomScrollView(
             controller: _photosScrollCtrl,
             slivers: [
-              const SliverToBoxAdapter(child: SizedBox(height: 52)),
+              SliverToBoxAdapter(child: SizedBox(height: topInset + 52)),
               for (final entry in grouped.entries) ...[
                 if (widget.settings.showDatesInGrid)
                   SliverToBoxAdapter(
@@ -1163,6 +1214,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
                       return _MediaTile(
                         item: item,
                         selected: _selectedIds.contains(item.id),
+                        glassConfig: widget.settings.glassConfig,
                         onTap: () {
                           if (_selectedIds.isNotEmpty) {
                             setState(() => _selectedIds.contains(item.id) ? _selectedIds.remove(item.id) : _selectedIds.add(item.id));
@@ -1183,7 +1235,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
           ),
         ),
         Positioned(
-          top: 8,
+          top: topInset + 8,
           left: 12,
           right: 12,
           child: Row(
@@ -1234,7 +1286,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
         if (_showFastScroll)
           Positioned(
             right: 4,
-            top: 90,
+            top: topInset + 90,
             child: GestureDetector(
               onVerticalDragUpdate: (d) {
                 if (!_photosScrollCtrl.hasClients) return;
@@ -1299,7 +1351,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
 
     if (isNew) {
       return ListView(
-        padding: EdgeInsets.fromLTRB(14, 8, 14, MediaQuery.of(context).padding.bottom + 104),
+        padding: EdgeInsets.fromLTRB(14, ((widget.settings.glassConfig.appliesTo('appbar') || widget.settings.wallpaperPath.isNotEmpty) ? MediaQuery.of(context).padding.top + kToolbarHeight : 0) + 8, 14, MediaQuery.of(context).padding.bottom + 104),
         children: [
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -1456,7 +1508,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     }
 
     return ListView(
-      padding: EdgeInsets.fromLTRB(14, 10, 14, MediaQuery.of(context).padding.bottom + 84),
+      padding: EdgeInsets.fromLTRB(14, ((widget.settings.glassConfig.appliesTo('appbar') || widget.settings.wallpaperPath.isNotEmpty) ? MediaQuery.of(context).padding.top + kToolbarHeight : 0) + 10, 14, MediaQuery.of(context).padding.bottom + 84),
       children: [
         Row(
           children: [
@@ -1767,27 +1819,41 @@ class _MediaTileState extends State<_MediaTile> {
             else FutureBuilder<Uint8List?>(future: _thumbFuture, builder: (_, snap) => snap.data == null ? Container(color: cs.surfaceContainerHighest) : Image.memory(snap.data!, fit: BoxFit.cover, gaplessPlayback: true)),
             if (widget.item.isVideo) const Positioned(right: 6, bottom: 6, child: Icon(Icons.play_circle_filled, color: Colors.white, size: 20)),
             if (widget.selected)
-              Container(
-                decoration: BoxDecoration(
-                  border: Border.all(
-                    color: (widget.glassConfig != null && widget.glassConfig!.appliesTo('viewer'))
-                        ? Colors.white.withValues(alpha: 0.72)
-                        : cs.primary,
-                    width: 3,
-                  ),
-                  color: Colors.black26,
-                ),
-                alignment: Alignment.topLeft,
-                padding: const EdgeInsets.all(6),
+              Positioned.fill(
                 child: (widget.glassConfig != null && widget.glassConfig!.appliesTo('viewer'))
-                    ? GlassSurface(
-                        config: widget.glassConfig!,
-                        elementKey: 'viewer',
-                        isCircle: true,
-                        fallbackColor: cs.primary,
-                        child: SizedBox(width: 24, height: 24, child: Icon(Icons.check, size: 14, color: cs.onSurface)),
+                    ? Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          Container(
+                            decoration: BoxDecoration(
+                              border: Border.all(color: Colors.white.withValues(alpha: 0.78), width: 3.5),
+                              boxShadow: [BoxShadow(color: cs.primary.withValues(alpha: 0.35), blurRadius: 8, spreadRadius: 1)],
+                              color: Colors.white.withValues(alpha: 0.14),
+                            ),
+                          ),
+                          Positioned(
+                            top: 6,
+                            left: 6,
+                            child: GlassSurface(
+                              config: widget.glassConfig!,
+                              elementKey: 'viewer',
+                              isCircle: true,
+                              fallbackColor: cs.primary,
+                              child: SizedBox(
+                                width: 26,
+                                height: 26,
+                                child: Icon(Icons.check, size: 15, color: cs.onSurface),
+                              ),
+                            ),
+                          ),
+                        ],
                       )
-                    : CircleAvatar(radius: 11, backgroundColor: cs.primary, child: Icon(Icons.check, size: 14, color: cs.onPrimary)),
+                    : Container(
+                        decoration: BoxDecoration(border: Border.all(color: cs.primary, width: 3), color: Colors.black26),
+                        alignment: Alignment.topLeft,
+                        padding: const EdgeInsets.all(6),
+                        child: CircleAvatar(radius: 11, backgroundColor: cs.primary, child: Icon(Icons.check, size: 14, color: cs.onPrimary)),
+                      ),
               ),
           ],
         ),
@@ -2482,6 +2548,48 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ],
           if (s.bgMode != 'default') ...[
             const SizedBox(height: 14),
+            Text('Glass Borders', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: cs.primary)),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                for (final brd in [
+                  (id: 'ios', title: 'iOS', sub: 'Crisp catchlight rim (best on white & dark)'),
+                  (id: 'default', title: 'Default', sub: 'Soft full-edge rim & spectral glow'),
+                ])
+                  Expanded(
+                    flex: s.glassBorderStyle == brd.id ? 13 : 9,
+                    child: Padding(
+                      padding: EdgeInsets.only(right: brd.id == 'ios' ? 8 : 0),
+                      child: GestureDetector(
+                        onTap: () { setState(() => s.glassBorderStyle = brd.id); s.save(); },
+                        child: AnimatedScale(
+                          duration: const Duration(milliseconds: 240),
+                          curve: Curves.easeOutBack,
+                          scale: s.glassBorderStyle == brd.id ? 1.0 : 0.94,
+                          child: AnimatedContainer(
+                            duration: const Duration(milliseconds: 240),
+                            padding: EdgeInsets.all(s.glassBorderStyle == brd.id ? 12 : 9),
+                            decoration: BoxDecoration(
+                              color: s.glassBorderStyle == brd.id ? cs.secondaryContainer : cs.surfaceContainerHighest,
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(color: s.glassBorderStyle == brd.id ? cs.primary : Colors.transparent, width: 1.6),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(brd.title, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5)),
+                                const SizedBox(height: 2),
+                                Text(brd.sub, style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant)),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 14),
             Text('Apply Background To', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: cs.primary)),
             const SizedBox(height: 8),
             SegmentedButton<String>(
@@ -2555,6 +2663,44 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 .toList(),
           ),
           _labeledSlider(title: 'Font Scale', valueLabel: '${(s.fontScale * 100).round()}%', value: s.fontScale, min: 0.85, max: 1.3, divisions: 9, onChanged: (v) { setState(() => s.fontScale = v); s.save(); }),
+          const Divider(height: 28),
+          const Text('Delete & Trash', style: TextStyle(fontWeight: FontWeight.w600)),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Ask when deleting'),
+            subtitle: Text(
+              s.askWhenDeleting
+                  ? 'Only ask for confirmation above ${s.deleteAskThreshold} images'
+                  : 'Move to Trash immediately without asking',
+              style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
+            ),
+            value: s.askWhenDeleting,
+            onChanged: (v) { setState(() => s.askWhenDeleting = v); s.save(); },
+          ),
+          if (s.askWhenDeleting)
+            _labeledSlider(
+              title: 'Only ask permission above',
+              valueLabel: '${s.deleteAskThreshold} images',
+              value: s.deleteAskThreshold.toDouble().clamp(1, 500),
+              min: 1,
+              max: 500,
+              divisions: 499,
+              onChanged: (v) { setState(() => s.deleteAskThreshold = v.round()); s.save(); },
+            ),
+          if (Platform.isAndroid) ...[
+            const SizedBox(height: 6),
+            FilledButton.tonalIcon(
+              onPressed: () async {
+                try {
+                  await _sysChannel.invokeMethod('openManageMediaSettings');
+                } catch (_) {
+                  await PhotoManager.openSetting();
+                }
+              },
+              icon: const Icon(Icons.admin_panel_settings_outlined),
+              label: const Text('Allow Trash without Android popups (Media Management)'),
+            ),
+          ],
           const Divider(height: 28),
           const Text('Preferences', style: TextStyle(fontWeight: FontWeight.w600)),
           SwitchListTile(title: const Text('Group similar faces'), value: s.groupFaces, onChanged: (v) { setState(() => s.groupFaces = v); s.save(); }),

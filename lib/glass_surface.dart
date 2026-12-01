@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 class GlassConfig {
   final String bgMode; // 'default', 'liquid_glass', 'prismal', 'glass_blur', 'nothing'
   final String liquidEngine; // 'vitro', 'kyant'
+  final String borderStyle; // 'default', 'ios'
   final String scope; // 'hover', 'all', 'custom'
   final Set<String> customElements;
   final double kyantBlur;
@@ -17,6 +18,7 @@ class GlassConfig {
   const GlassConfig({
     required this.bgMode,
     required this.liquidEngine,
+    this.borderStyle = 'ios',
     required this.scope,
     required this.customElements,
     required this.kyantBlur,
@@ -31,7 +33,7 @@ class GlassConfig {
     if (bgMode == 'default') return false;
     if (scope == 'all') return true;
     if (scope == 'hover') {
-      return elementKey == 'hover_nav' || elementKey == 'hover_date' || elementKey == 'viewer';
+      return elementKey == 'hover_nav' || elementKey == 'hover_date' || elementKey == 'appbar' || elementKey == 'viewer';
     }
     return customElements.contains(elementKey);
   }
@@ -239,6 +241,7 @@ class _GlassSurfaceState extends State<GlassSurface> {
         highlight: highlight,
         dispersion: dispersion,
         isPrismal: isPrismal,
+        borderStyle: cfg.borderStyle,
       ),
       child: Container(
         decoration: BoxDecoration(
@@ -298,6 +301,7 @@ class _LiquidGlassRimPainter extends CustomPainter {
   final double highlight;
   final double dispersion;
   final bool isPrismal;
+  final String borderStyle;
 
   _LiquidGlassRimPainter({
     required this.isCircle,
@@ -306,6 +310,7 @@ class _LiquidGlassRimPainter extends CustomPainter {
     required this.highlight,
     required this.dispersion,
     required this.isPrismal,
+    required this.borderStyle,
   });
 
   @override
@@ -315,6 +320,55 @@ class _LiquidGlassRimPainter extends CustomPainter {
         ? RRect.fromRectAndRadius(rect.deflate(0.6), Radius.circular(math.min(size.width, size.height) / 2))
         : radius.toRRect(rect.deflate(0.6));
 
+    if (borderStyle == 'ios') {
+      // Subtle outer contrast hairline so glass stays crisp on pure white & light surfaces
+      final outerHairline = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 0.75
+        ..color = isDark
+            ? Colors.white.withValues(alpha: 0.14)
+            : Colors.black.withValues(alpha: 0.11);
+      canvas.drawRRect(rrect, outerHairline);
+
+      // Dual-lobe iOS 26 specular catchlight (sharp peaks at top-left & bottom-right)
+      final peak = (highlight * (isDark ? 0.85 : 0.96)).clamp(0.25, 1.0);
+      final mid = isDark ? 0.08 : 0.16;
+      final iosRim = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.45
+        ..shader = SweepGradient(
+          transform: const GradientRotation(-math.pi * 0.75),
+          colors: [
+            Colors.white.withValues(alpha: peak),
+            Colors.white.withValues(alpha: mid),
+            Colors.white.withValues(alpha: peak * 0.72),
+            Colors.white.withValues(alpha: mid),
+            Colors.white.withValues(alpha: peak),
+          ],
+          stops: const [0.0, 0.25, 0.50, 0.75, 1.0],
+        ).createShader(rect);
+      canvas.drawRRect(rrect.deflate(0.6), iosRim);
+
+      // Subtle inner prism sheen only for Prismal mode
+      if (isPrismal && dispersion > 0.05) {
+        final a = (dispersion * 0.28).clamp(0.0, 0.4);
+        final prismPaint = Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.1
+          ..shader = SweepGradient(
+            colors: [
+              const Color(0xFF60A5FA).withValues(alpha: a),
+              const Color(0xFFF472B6).withValues(alpha: a),
+              const Color(0xFFF0BD68).withValues(alpha: a),
+              const Color(0xFF60A5FA).withValues(alpha: a),
+            ],
+          ).createShader(rect);
+        canvas.drawRRect(rrect.deflate(1.5), prismPaint);
+      }
+      return;
+    }
+
+    // Default border style
     if (dispersion > 0.02) {
       final fringeAlpha = (dispersion * (isPrismal ? 0.50 : 0.30)).clamp(0.0, 0.7);
       final fringePaint = Paint()
@@ -355,5 +409,6 @@ class _LiquidGlassRimPainter extends CustomPainter {
       old.highlight != highlight ||
       old.dispersion != dispersion ||
       old.isDark != isDark ||
-      old.isPrismal != isPrismal;
+      old.isPrismal != isPrismal ||
+      old.borderStyle != borderStyle;
 }

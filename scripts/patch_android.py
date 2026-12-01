@@ -10,28 +10,79 @@ perms = """
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES"/>
     <uses-permission android:name="android.permission.READ_MEDIA_VIDEO"/>
     <uses-permission android:name="android.permission.ACCESS_MEDIA_LOCATION"/>
+    <uses-permission android:name="android.permission.MANAGE_MEDIA"/>
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>
 """
 if "READ_MEDIA_IMAGES" not in s:
     s = s.replace("<application", perms + "    <application", 1)
+elif "MANAGE_MEDIA" not in s:
+    s = s.replace("<application", '    <uses-permission android:name="android.permission.MANAGE_MEDIA"/>\n    <application', 1)
 if "usesCleartextTraffic" not in s:
     s = s.replace("<application", '<application android:usesCleartextTraffic="true"', 1)
 open(manifest, "w", encoding="utf-8").write(s)
 
+kt_code = """package org.openphotos.openphotos
+
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.MediaStore
+import android.provider.Settings
+import androidx.activity.enableEdgeToEdge
+import io.flutter.embedding.android.FlutterFragmentActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
+
+class MainActivity : FlutterFragmentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
+        super.onCreate(savedInstanceState)
+    }
+
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "org.openphotos/system")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "hasManageMedia" -> {
+                        val granted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            MediaStore.canManageMedia(this)
+                        } else true
+                        result.success(granted)
+                    }
+                    "openManageMediaSettings" -> {
+                        try {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                val intent = Intent(Settings.ACTION_REQUEST_MANAGE_MEDIA).apply {
+                                    data = Uri.parse("package:$packageName")
+                                }
+                                startActivity(intent)
+                                result.success(true)
+                            } else {
+                                result.success(false)
+                            }
+                        } catch (e: Exception) {
+                            try {
+                                val fallback = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                    data = Uri.parse("package:$packageName")
+                                }
+                                startActivity(fallback)
+                                result.success(true)
+                            } catch (_: Exception) {
+                                result.success(false)
+                            }
+                        }
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+    }
+}
+"""
+
 for f in glob.glob("android/app/src/main/kotlin/**/MainActivity.kt", recursive=True):
-    txt = open(f, encoding="utf-8").read()
-    txt = txt.replace("FlutterActivity", "FlutterFragmentActivity")
-    if "enableEdgeToEdge" not in txt:
-        txt = txt.replace(
-            "import io.flutter.embedding.android.FlutterFragmentActivity",
-            "import android.os.Bundle\nimport androidx.activity.enableEdgeToEdge\nimport io.flutter.embedding.android.FlutterFragmentActivity"
-        )
-        if "override fun onCreate" not in txt:
-            txt = txt.replace(
-                "class MainActivity : FlutterFragmentActivity()",
-                "class MainActivity : FlutterFragmentActivity() {\n    override fun onCreate(savedInstanceState: Bundle?) {\n        enableEdgeToEdge()\n        super.onCreate(savedInstanceState)\n    }\n}"
-            ).replace("{}", "")
-    open(f, "w", encoding="utf-8").write(txt)
+    open(f, "w", encoding="utf-8").write(kt_code)
 
 edge_items = """
         <item name="android:navigationBarColor">@android:color/transparent</item>
