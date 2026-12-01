@@ -11,7 +11,6 @@ class AppSvg {
     );
   }
 
-  // True evenodd cutout: rounded photo frame with transparent mountain peaks inside!
   static const String photos = '<svg viewBox="0 0 24 24" fill="currentColor"><path fill-rule="evenodd" clip-rule="evenodd" d="M5.5 4h13A2.5 2.5 0 0 1 21 6.5v11a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5v-11A2.5 2.5 0 0 1 5.5 4zM6 16.5h12l-3.2-4.3-2.3 2.9-2.8-3.7L6 16.5z"/></svg>';
   static const String photosOutline = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M6 16.5l3.7-4.8 2.8 3.6 2.3-2.9L18 16.5H6z" fill="currentColor" stroke="none"/></svg>';
   static const String collections = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 17V6M9 17V4M13 17V6M16.5 6.5l3 10.5M3 20h18"/></svg>';

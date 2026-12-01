@@ -54,7 +54,7 @@ class BrowserGoogleOAuth {
         req.response
           ..statusCode = 200
           ..headers.contentType = ContentType.html
-          ..write('<html><body style="font-family:sans-serif;text-align:center;padding:48px;background:#1A1108;color:#EFE3D6;"><h2>OpenPhotos</h2><p>${code != null ? "Signed in! You can return to OpenPhotos now." : "Sign-in cancelled or failed."}</p></body></html>');
+          ..write('<html><body style="font-family:sans-serif;text-align:center;padding:48px;background:#1A1108;color:#EFE3D6;"><h2>OpenPhotos</h2><p>${code != null ? "Signed in! Return to OpenPhotos now." : "Sign-in cancelled or failed."}</p></body></html>');
         await req.response.close();
         break;
       }

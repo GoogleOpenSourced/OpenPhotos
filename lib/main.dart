@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:local_auth/local_auth.dart';
 import 'package:photo_manager/photo_manager.dart';
@@ -10,8 +11,19 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'browser_oauth.dart';
 import 'svg_icons.dart';
 
+const String _envOAuthClientId = String.fromEnvironment('GOOGLE_OAUTH_CLIENT_ID', defaultValue: '');
+const String _envOAuthClientSecret = String.fromEnvironment('GOOGLE_OAUTH_CLIENT_SECRET', defaultValue: '');
+
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+  SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(
+    statusBarColor: Colors.transparent,
+    systemNavigationBarColor: Colors.transparent,
+    systemNavigationBarDividerColor: Colors.transparent,
+    systemNavigationBarContrastEnforced: false,
+    systemStatusBarContrastEnforced: false,
+  ));
   runApp(const OpenPhotosApp());
 }
 
@@ -60,8 +72,8 @@ class AppSettings extends ChangeNotifier {
   bool hideMotionVideo = true;
   String aiProvider = 'google';
   String aiApiKey = '';
-  String oauthClientId = '';
-  String oauthClientSecret = '';
+  String oauthClientId = _envOAuthClientId;
+  String oauthClientSecret = _envOAuthClientSecret;
   GoogleProfile? googleUser;
   String? authError;
   Set<String> favorites = {};
@@ -87,8 +99,11 @@ class AppSettings extends ChangeNotifier {
     hideMotionVideo = p.getBool('hideMotionVideo') ?? true;
     aiProvider = p.getString('aiProvider') ?? 'google';
     aiApiKey = p.getString('aiApiKey') ?? '';
-    oauthClientId = p.getString('oauthClientId') ?? '';
-    oauthClientSecret = p.getString('oauthClientSecret') ?? '';
+    final savedId = p.getString('oauthClientId') ?? '';
+    final savedSec = p.getString('oauthClientSecret') ?? '';
+    if (savedId.isNotEmpty) oauthClientId = savedId;
+    if (savedSec.isNotEmpty) oauthClientSecret = savedSec;
+
     final uName = p.getString('googleName');
     final uEmail = p.getString('googleEmail');
     if (uName != null && uEmail != null && uEmail.isNotEmpty) {
@@ -102,9 +117,7 @@ class AppSettings extends ChangeNotifier {
   }
 
   Future<String?> signInBrowser({bool switchAccount = false}) async {
-    if (oauthClientId.trim().isEmpty) {
-      return 'NEED_CLIENT_ID';
-    }
+    if (oauthClientId.trim().isEmpty) return 'NEED_CLIENT_ID';
     try {
       authError = null;
       final profile = await BrowserGoogleOAuth.signIn(
@@ -216,12 +229,24 @@ class _OpenPhotosAppState extends State<OpenPhotosApp> {
           outlineVariant: const Color(0xFFEBE4DB),
         );
 
-        ThemeData buildTheme(ColorScheme cs) {
+        ThemeData buildTheme(ColorScheme cs, Brightness br) {
           return ThemeData(
             useMaterial3: true,
             colorScheme: cs,
             scaffoldBackgroundColor: cs.surface,
-            appBarTheme: AppBarTheme(backgroundColor: cs.surface, foregroundColor: cs.onSurface, surfaceTintColor: Colors.transparent, elevation: 0),
+            appBarTheme: AppBarTheme(
+              backgroundColor: cs.surface,
+              foregroundColor: cs.onSurface,
+              surfaceTintColor: Colors.transparent,
+              elevation: 0,
+              systemOverlayStyle: SystemUiOverlayStyle(
+                statusBarColor: Colors.transparent,
+                statusBarIconBrightness: br == Brightness.dark ? Brightness.light : Brightness.dark,
+                systemNavigationBarColor: Colors.transparent,
+                systemNavigationBarIconBrightness: br == Brightness.dark ? Brightness.light : Brightness.dark,
+                systemNavigationBarContrastEnforced: false,
+              ),
+            ),
             navigationBarTheme: NavigationBarThemeData(
               backgroundColor: cs.surfaceContainer,
               surfaceTintColor: Colors.transparent,
@@ -240,8 +265,8 @@ class _OpenPhotosAppState extends State<OpenPhotosApp> {
           title: 'OpenPhotos',
           debugShowCheckedModeBanner: false,
           themeMode: settings.themeMode,
-          theme: buildTheme(lightScheme),
-          darkTheme: buildTheme(darkScheme),
+          theme: buildTheme(lightScheme, Brightness.light),
+          darkTheme: buildTheme(darkScheme, Brightness.dark),
           builder: (context, child) => MediaQuery(
             data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(settings.fontScale)),
             child: child!,
@@ -260,7 +285,7 @@ class HomeShell extends StatefulWidget {
   State<HomeShell> createState() => _HomeShellState();
 }
 
-class _HomeShellState extends State<HomeShell> {
+class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   int _navIndex = 0;
   bool _loading = true;
   bool _permissionDenied = false;
@@ -276,18 +301,46 @@ class _HomeShellState extends State<HomeShell> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    if (_isMobileGallery) {
+      PhotoManager.addChangeCallback(_onMediaStoreChanged);
+      PhotoManager.startChangeNotify();
+    }
     _loadDeviceMedia();
   }
 
-  Future<void> _loadDeviceMedia() async {
-    setState(() { _loading = true; _permissionDenied = false; });
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    if (_isMobileGallery) {
+      PhotoManager.removeChangeCallback(_onMediaStoreChanged);
+      PhotoManager.stopChangeNotify();
+    }
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _loadDeviceMedia(silent: true);
+    }
+  }
+
+  void _onMediaStoreChanged(MethodCall call) {
+    _loadDeviceMedia(silent: true);
+  }
+
+  Future<void> _loadDeviceMedia({bool silent = false}) async {
+    if (!silent) {
+      setState(() { _loading = true; _permissionDenied = false; });
+    }
     final items = <MediaItem>[];
     final albums = <String, List<MediaItem>>{};
 
     if (_isMobileGallery) {
       final perm = await PhotoManager.requestPermissionExtend();
       if (!perm.isAuth && !perm.hasAccess) {
-        setState(() { _loading = false; _permissionDenied = true; });
+        if (mounted) setState(() { _loading = false; _permissionDenied = true; });
         return;
       }
       final paths = await PhotoManager.getAssetPathList(
@@ -326,7 +379,9 @@ class _HomeShellState extends State<HomeShell> {
         if (list.isNotEmpty) albums[albumName] = list;
       }
     }
-    setState(() { _allItems = items; _albums = albums; _loading = false; });
+    if (mounted) {
+      setState(() { _allItems = items; _albums = albums; _loading = false; });
+    }
   }
 
   List<MediaItem> get _visiblePhotos {
@@ -342,6 +397,73 @@ class _HomeShellState extends State<HomeShell> {
     if (widget.settings.sortBy == 'year') return '${dt.year}';
     if (widget.settings.sortBy == 'month') return '${months[dt.month - 1]} ${dt.year}';
     return '${days[dt.weekday - 1]}, ${months[dt.month - 1]} ${dt.day}';
+  }
+
+  Future<void> _moveItemsToSystemTrash(List<String> ids) async {
+    if (Platform.isAndroid) {
+      final entities = _allItems.where((m) => ids.contains(m.id) && m.asset != null).map((m) => m.asset!).toList();
+      if (entities.isNotEmpty) {
+        try {
+          await PhotoManager.editor.android.moveToTrash(entities);
+          await _loadDeviceMedia(silent: true);
+          return;
+        } catch (_) {}
+      }
+    }
+    widget.settings.trashed.addAll(ids);
+    widget.settings.save();
+  }
+
+  void _openLayoutSheet(BuildContext context) {
+    final s = widget.settings;
+    final cs = Theme.of(context).colorScheme;
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: cs.surfaceContainer,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+      builder: (_) => StatefulBuilder(
+        builder: (ctx, setSheet) => SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 14, 20, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Center(child: Container(width: 36, height: 4, decoration: BoxDecoration(color: cs.outlineVariant, borderRadius: BorderRadius.circular(4)))),
+                const SizedBox(height: 16),
+                const Text('Layout & Sorting', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    ChoiceChip(label: const Text('2× Comfortable'), selected: s.gridColumns == 2, onSelected: (_) { s.gridColumns = 2; s.save(); setSheet(() {}); }),
+                    const SizedBox(width: 8),
+                    ChoiceChip(label: const Text('3× Day'), selected: s.gridColumns == 3, onSelected: (_) { s.gridColumns = 3; s.save(); setSheet(() {}); }),
+                    const SizedBox(width: 8),
+                    ChoiceChip(label: const Text('4× Month'), selected: s.gridColumns >= 4, onSelected: (_) { s.gridColumns = 4; s.save(); setSheet(() {}); }),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    for (final k in const ['date', 'month', 'year'])
+                      Padding(
+                        padding: const EdgeInsets.only(right: 8),
+                        child: ChoiceChip(label: Text('By $k'), selected: s.sortBy == k, onSelected: (_) { setState(() => s.sortBy = k); setSheet(() {}); }),
+                      ),
+                  ],
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Newest first (To → From)'),
+                  value: s.sortNewestFirst,
+                  onChanged: (v) { s.sortNewestFirst = v; s.save(); setSheet(() {}); },
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   Future<void> _unlockLockedFolder() async {
@@ -378,7 +500,7 @@ class _HomeShellState extends State<HomeShell> {
       PageRouteBuilder(
         transitionDuration: const Duration(milliseconds: 220),
         reverseTransitionDuration: const Duration(milliseconds: 180),
-        pageBuilder: (_, __, ___) => PhotoViewerScreen(items: list, initialIndex: index, settings: widget.settings),
+        pageBuilder: (_, __, ___) => PhotoViewerScreen(items: list, initialIndex: index, settings: widget.settings, onSystemTrash: (id) => _moveItemsToSystemTrash([id])),
         transitionsBuilder: (_, anim, __, child) => FadeTransition(opacity: anim, child: child),
       ),
     );
@@ -392,16 +514,13 @@ class _HomeShellState extends State<HomeShell> {
       final ok = await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
-          title: const Text('Google Browser OAuth Setup'),
+          title: const Text('Google OAuth Client ID'),
           content: Column(
             mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text('Create a free "Desktop app" OAuth Client ID in Google Cloud Console (works on Android, Windows & Linux with zero SHA-1 setup):', style: TextStyle(fontSize: 12.5)),
-              const SizedBox(height: 12),
               TextField(controller: idCtrl, decoration: const InputDecoration(border: OutlineInputBorder(), labelText: 'OAuth Client ID')),
               const SizedBox(height: 10),
-              TextField(controller: secCtrl, obscureText: true, decoration: const InputDecoration(border: OutlineInputBorder(), labelText: 'Client Secret (if Desktop type)')),
+              TextField(controller: secCtrl, obscureText: true, decoration: const InputDecoration(border: OutlineInputBorder(), labelText: 'Client Secret')),
             ],
           ),
           actions: [
@@ -448,7 +567,7 @@ class _HomeShellState extends State<HomeShell> {
                           : null,
                     ),
                     title: Text(user?.name ?? 'Local Device Mode', style: const TextStyle(fontWeight: FontWeight.w600)),
-                    subtitle: Text(user?.email ?? 'Browser OAuth · Works on Android/Win/Linux'),
+                    subtitle: Text(user?.email ?? 'Signed out · Tap below to sign in with Google'),
                   ),
                   if (s.authError != null)
                     Container(
@@ -461,7 +580,7 @@ class _HomeShellState extends State<HomeShell> {
                   Row(
                     children: [
                       if (user == null)
-                        Expanded(child: FilledButton.icon(onPressed: () => _triggerBrowserSignIn(), icon: const Icon(Icons.open_in_browser), label: const Text('Sign in via Browser')))
+                        Expanded(child: FilledButton.icon(onPressed: () => _triggerBrowserSignIn(), icon: const Icon(Icons.login), label: const Text('Sign in with Google')))
                       else ...[
                         Expanded(child: FilledButton.tonalIcon(onPressed: () => _triggerBrowserSignIn(switchAccount: true), icon: const Icon(Icons.switch_account_outlined), label: const Text('Switch Account'))),
                         const SizedBox(width: 10),
@@ -473,7 +592,7 @@ class _HomeShellState extends State<HomeShell> {
                   ListTile(
                     leading: const Icon(Icons.settings_outlined),
                     title: const Text('OpenPhotos Settings'),
-                    subtitle: const Text('Theme, Preferences, OAuth Client ID, AI Keys'),
+                    subtitle: const Text('Theme, Preferences, Notifications, AI Keys'),
                     onTap: () {
                       Navigator.pop(ctx);
                       Navigator.push(context, MaterialPageRoute(builder: (_) => SettingsScreen(settings: s)));
@@ -503,6 +622,7 @@ class _HomeShellState extends State<HomeShell> {
         else if (_navIndex != 0) { setState(() => _navIndex = 0); }
       },
       child: Scaffold(
+        extendBody: true,
         appBar: selecting
             ? AppBar(
                 leading: IconButton(icon: const Icon(Icons.close), onPressed: () => setState(() => _selectedIds.clear())),
@@ -510,14 +630,14 @@ class _HomeShellState extends State<HomeShell> {
                 actions: [
                   IconButton(icon: AppSvg.icon(AppSvg.archive, color: cs.onSurface), onPressed: () { widget.settings.archived.addAll(_selectedIds); widget.settings.save(); setState(() => _selectedIds.clear()); }),
                   IconButton(icon: AppSvg.icon(AppSvg.locked, color: cs.onSurface), onPressed: () { widget.settings.locked.addAll(_selectedIds); widget.settings.save(); setState(() => _selectedIds.clear()); }),
-                  IconButton(icon: AppSvg.icon(AppSvg.trash, color: cs.onSurface), onPressed: () { widget.settings.trashed.addAll(_selectedIds); widget.settings.save(); setState(() => _selectedIds.clear()); }),
+                  IconButton(icon: AppSvg.icon(AppSvg.trash, color: cs.onSurface), onPressed: () async { final ids = _selectedIds.toList(); setState(() => _selectedIds.clear()); await _moveItemsToSystemTrash(ids); }),
                 ],
               )
             : AppBar(
                 title: const Text('OpenPhotos', style: TextStyle(fontWeight: FontWeight.w600)),
                 actions: [
                   IconButton(icon: AppSvg.icon(AppSvg.creations, color: cs.onSurface), tooltip: 'AI Agent', onPressed: () => _openAiSheet(context)),
-                  IconButton(icon: const Icon(Icons.refresh), tooltip: 'Rescan', onPressed: _loadDeviceMedia),
+                  IconButton(icon: const Icon(Icons.tune), tooltip: 'Layout & Sort', onPressed: () => _openLayoutSheet(context)),
                   Padding(
                     padding: const EdgeInsets.only(right: 12),
                     child: GestureDetector(
@@ -588,25 +708,10 @@ class _HomeShellState extends State<HomeShell> {
 
     return CustomScrollView(
       slivers: [
-        SliverToBoxAdapter(
-          child: SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-            child: Row(
-              children: [
-                ActionChip(label: Text(widget.settings.sortNewestFirst ? 'Newest ↓' : 'Oldest ↑'), onPressed: () { widget.settings.sortNewestFirst = !widget.settings.sortNewestFirst; widget.settings.save(); }),
-                const SizedBox(width: 8),
-                ActionChip(label: Text('Group: ${widget.settings.sortBy}'), onPressed: () { const o = ['date', 'month', 'year']; setState(() => widget.settings.sortBy = o[(o.indexOf(widget.settings.sortBy) + 1) % o.length]); }),
-                const SizedBox(width: 8),
-                ActionChip(label: Text('Grid: ${widget.settings.gridColumns}×'), onPressed: () { widget.settings.gridColumns = widget.settings.gridColumns >= 5 ? 2 : widget.settings.gridColumns + 1; widget.settings.save(); }),
-              ],
-            ),
-          ),
-        ),
         for (final entry in grouped.entries) ...[
           SliverToBoxAdapter(
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(14, 14, 10, 6),
+              padding: const EdgeInsets.fromLTRB(14, 10, 10, 6),
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
@@ -639,7 +744,7 @@ class _HomeShellState extends State<HomeShell> {
             ),
           ),
         ],
-        const SliverPadding(padding: EdgeInsets.only(bottom: 32)),
+        SliverPadding(padding: EdgeInsets.only(bottom: MediaQuery.of(context).padding.bottom + 84)),
       ],
     );
   }
@@ -664,14 +769,12 @@ class _HomeShellState extends State<HomeShell> {
           ListTile(
             leading: IconButton(icon: const Icon(Icons.arrow_back), onPressed: () => setState(() => _openAlbum = null)),
             title: Text('$_openAlbum (${list.length})', style: const TextStyle(fontWeight: FontWeight.w600)),
-            trailing: _openAlbum == 'Trash' && list.isNotEmpty
-                ? TextButton(onPressed: () { widget.settings.trashed.clear(); widget.settings.save(); setState(() {}); }, child: const Text('Restore all'))
-                : null,
           ),
           Expanded(
             child: list.isEmpty
                 ? Center(child: Text('No items in $_openAlbum', style: TextStyle(color: cs.onSurfaceVariant)))
                 : GridView.builder(
+                    padding: EdgeInsets.only(bottom: MediaQuery.of(context).padding.bottom + 80),
                     gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: widget.settings.gridColumns, crossAxisSpacing: 2, mainAxisSpacing: 2),
                     itemCount: list.length,
                     itemBuilder: (_, i) => _MediaTile(item: list[i], selected: false, onTap: () => _openViewer(list, i), onLongPress: () {}),
@@ -686,7 +789,7 @@ class _HomeShellState extends State<HomeShell> {
     final secondPillAlbum = albumEntries.where((e) => e.key != downloadEntry?.key && e.key.toLowerCase() != 'recent').firstOrNull;
 
     return ListView(
-      padding: const EdgeInsets.fromLTRB(14, 10, 14, 28),
+      padding: EdgeInsets.fromLTRB(14, 10, 14, MediaQuery.of(context).padding.bottom + 84),
       children: [
         Row(
           children: [
@@ -770,7 +873,7 @@ class _HomeShellState extends State<HomeShell> {
   Widget _buildCreateTab(ColorScheme cs) {
     final tools = [(AppSvg.creations, 'Remix'), (AppSvg.collections, 'Collage'), (AppSvg.videos, 'Highlight video'), (AppSvg.create, 'Animation')];
     return GridView.count(
-      padding: const EdgeInsets.all(16),
+      padding: EdgeInsets.fromLTRB(16, 16, 16, MediaQuery.of(context).padding.bottom + 84),
       crossAxisCount: 2, crossAxisSpacing: 12, mainAxisSpacing: 12, childAspectRatio: 1.5,
       children: tools.map((t) => Material(
         color: cs.surfaceContainerHighest,
@@ -807,7 +910,7 @@ class _HomeShellState extends State<HomeShell> {
         Expanded(
           child: q.isEmpty
               ? ListView(
-                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                  padding: EdgeInsets.fromLTRB(14, 0, 14, MediaQuery.of(context).padding.bottom + 84),
                   children: [
                     Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
@@ -815,7 +918,7 @@ class _HomeShellState extends State<HomeShell> {
                         children: [
                           AppSvg.icon(AppSvg.backupOff, size: 22, color: cs.onSurfaceVariant),
                           const SizedBox(width: 18),
-                          Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text('${_allItems.length} local photos indexed', style: TextStyle(fontSize: 13.5, color: cs.onSurfaceVariant)), const SizedBox(height: 2), Text('Backup settings', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: cs.primary))]),
+                          Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text('${_allItems.length} local photos indexed', style: TextStyle(fontSize: 13.5, color: cs.onSurfaceVariant)), const SizedBox(height: 2), Text('Auto-sync active', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: cs.primary))]),
                         ],
                       ),
                     ),
@@ -833,6 +936,7 @@ class _HomeShellState extends State<HomeShell> {
                   ],
                 )
               : GridView.builder(
+                  padding: EdgeInsets.only(bottom: MediaQuery.of(context).padding.bottom + 84),
                   gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: widget.settings.gridColumns, crossAxisSpacing: 2, mainAxisSpacing: 2),
                   itemCount: results.length,
                   itemBuilder: (_, i) => _MediaTile(item: results[i], selected: false, onTap: () => _openViewer(results, i), onLongPress: () {}),
@@ -956,12 +1060,12 @@ class _MediaTileState extends State<_MediaTile> {
   }
 }
 
-// SWIPEABLE FULLSCREEN BLACK VIEWER WITH TRUE PINCH-TO-ZOOM + DOUBLE-TAP ZOOM AT POINT!
 class PhotoViewerScreen extends StatefulWidget {
   final List<MediaItem> items;
   final int initialIndex;
   final AppSettings settings;
-  const PhotoViewerScreen({super.key, required this.items, required this.initialIndex, required this.settings});
+  final Future<void> Function(String id) onSystemTrash;
+  const PhotoViewerScreen({super.key, required this.items, required this.initialIndex, required this.settings, required this.onSystemTrash});
   @override
   State<PhotoViewerScreen> createState() => _PhotoViewerScreenState();
 }
@@ -1021,24 +1125,13 @@ class _PhotoViewerScreenState extends State<PhotoViewerScreen> {
         controller: _pageCtrl,
         physics: _isZoomed ? const NeverScrollableScrollPhysics() : const BouncingScrollPhysics(),
         itemCount: widget.items.length,
-        onPageChanged: (i) {
-          setState(() { _currentIndex = i; _isZoomed = false; });
-          _ensureFileLoaded(widget.items[i]);
-        },
+        onPageChanged: (i) { setState(() { _currentIndex = i; _isZoomed = false; }); _ensureFileLoaded(widget.items[i]); },
         itemBuilder: (_, i) {
           final m = widget.items[i];
           _ensureFileLoaded(m);
           final f = _fileCache[m.id];
           if (f == null) return const Center(child: CircularProgressIndicator(color: Colors.white));
-          return Hero(
-            tag: 'photo_${m.id}',
-            child: _ZoomableImagePage(
-              file: f,
-              onZoomChanged: (zoomed) {
-                if (zoomed != _isZoomed) setState(() => _isZoomed = zoomed);
-              },
-            ),
-          );
+          return Hero(tag: 'photo_${m.id}', child: _ZoomableImagePage(file: f, onZoomChanged: (z) { if (z != _isZoomed) setState(() => _isZoomed = z); }));
         },
       ),
       bottomNavigationBar: SafeArea(
@@ -1050,7 +1143,7 @@ class _PhotoViewerScreenState extends State<PhotoViewerScreen> {
             children: [
               _viewerBtn(Icons.tune, 'Edit', () { final f = _fileCache[item.id]; if (f != null) Navigator.push(context, MaterialPageRoute(builder: (_) => PhotoEditorScreen(file: f))); }),
               _viewerBtn(Icons.info_outline, 'About', () => ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('${item.title} · ${item.format}')))),
-              _viewerBtn(Icons.delete_outline, 'Trash', () { widget.settings.trashed.add(item.id); widget.settings.save(); Navigator.pop(context); }),
+              _viewerBtn(Icons.delete_outline, 'Trash', () async { await widget.onSystemTrash(item.id); if (context.mounted) Navigator.pop(context); }),
             ],
           ),
         ),
@@ -1076,16 +1169,11 @@ class _ZoomableImagePageState extends State<_ZoomableImagePage> {
   @override
   void initState() {
     super.initState();
-    _ctrl.addListener(() {
-      widget.onZoomChanged(_ctrl.value.getMaxScaleOnAxis() > 1.05);
-    });
+    _ctrl.addListener(() => widget.onZoomChanged(_ctrl.value.getMaxScaleOnAxis() > 1.05));
   }
 
   @override
-  void dispose() {
-    _ctrl.dispose();
-    super.dispose();
-  }
+  void dispose() { _ctrl.dispose(); super.dispose(); }
 
   @override
   Widget build(BuildContext context) {
@@ -1095,26 +1183,14 @@ class _ZoomableImagePageState extends State<_ZoomableImagePage> {
         if (_ctrl.value.getMaxScaleOnAxis() > 1.05) {
           _ctrl.value = Matrix4.identity();
         } else {
-          final x = -_doubleTapPos.dx * 1.6;
-          final y = -_doubleTapPos.dy * 1.6;
-          _ctrl.value = Matrix4.identity()..translate(x, y)..scale(2.6);
+          _ctrl.value = Matrix4.identity()..translate(-_doubleTapPos.dx * 1.6, -_doubleTapPos.dy * 1.6)..scale(2.6);
         }
       },
-      child: InteractiveViewer(
-        transformationController: _ctrl,
-        minScale: 1.0,
-        maxScale: 6.0,
-        panEnabled: true,
-        scaleEnabled: true,
-        child: SizedBox.expand(child: Image.file(widget.file, fit: BoxFit.contain)),
-      ),
+      child: InteractiveViewer(transformationController: _ctrl, minScale: 1.0, maxScale: 6.0, panEnabled: true, scaleEnabled: true, child: SizedBox.expand(child: Image.file(widget.file, fit: BoxFit.contain))),
     );
   }
 }
 
-// =========================================================================
-// COMPLETE PHOTO EDITOR WITH UNDO/REDO + EDITABLE & DRAGGABLE MARKUP
-// =========================================================================
 class _Stroke {
   List<Offset> points;
   Color color;
@@ -1440,14 +1516,10 @@ class SettingsScreen extends StatefulWidget {
 
 class _SettingsScreenState extends State<SettingsScreen> {
   late final TextEditingController _keyCtrl;
-  late final TextEditingController _oauthIdCtrl;
-  late final TextEditingController _oauthSecCtrl;
   @override
   void initState() {
     super.initState();
     _keyCtrl = TextEditingController(text: widget.settings.aiApiKey);
-    _oauthIdCtrl = TextEditingController(text: widget.settings.oauthClientId);
-    _oauthSecCtrl = TextEditingController(text: widget.settings.oauthClientSecret);
   }
 
   @override
@@ -1484,12 +1556,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
           SwitchListTile(title: const Text('Hide video from motion photos'), value: s.hideMotionVideo, onChanged: (v) { setState(() => s.hideMotionVideo = v); s.save(); }),
           SwitchListTile(title: const Text('Memories notifications'), value: s.notifMemories, onChanged: (v) { setState(() => s.notifMemories = v); s.save(); }),
           SwitchListTile(title: const Text('Suggested sharing alerts'), value: s.notifSharing, onChanged: (v) { setState(() => s.notifSharing = v); s.save(); }),
-          const Divider(height: 28),
-          const Text('Google Browser OAuth (Android / Win / Linux)', style: TextStyle(fontWeight: FontWeight.w600)),
-          const SizedBox(height: 8),
-          TextField(controller: _oauthIdCtrl, decoration: const InputDecoration(border: OutlineInputBorder(), labelText: 'OAuth Client ID (Desktop type)'), onChanged: (v) { s.oauthClientId = v.trim(); s.save(); }),
-          const SizedBox(height: 8),
-          TextField(controller: _oauthSecCtrl, obscureText: true, decoration: const InputDecoration(border: OutlineInputBorder(), labelText: 'OAuth Client Secret (optional)'), onChanged: (v) { s.oauthClientSecret = v.trim(); s.save(); }),
           const Divider(height: 28),
           const Text('AI Provider (Real API Key)', style: TextStyle(fontWeight: FontWeight.w600)),
           const SizedBox(height: 8),
