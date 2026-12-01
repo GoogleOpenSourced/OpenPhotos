@@ -54,11 +54,10 @@ jobs:
           targets: aarch64-linux-android,armv7-linux-androideabi
       - run: npm install
       - name: Build Android APK
-        env:
-          CI: "true"
         run: |
+          export NDK_HOME="$(ls -d "$ANDROID_HOME"/ndk/* | sort -V | tail -n 1)"
           npx tauri icon src-tauri/icons/icon.png
-          export NDK_HOME="$(ls -d "$ANDROID_HOME"/ndk/* | sort -V | tail -n 1)" && npx tauri android init --ci
+          npx tauri android init --ci
           npx tauri android build --apk --debug
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
