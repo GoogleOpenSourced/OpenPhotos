@@ -22,7 +22,13 @@ jobs:
       - name: Generate Android project and build APK
         run: |
           flutter create . --platforms=android --org org.openphotos --project-name openphotos
-          python3 -c 'p="android/app/src/main/AndroidManifest.xml"; s=open(p).read(); perms="\n    <uses-permission android:name=\"android.permission.INTERNET\"/>\n    <uses-permission android:name=\"android.permission.READ_MEDIA_IMAGES\"/>\n    <uses-permission android:name=\"android.permission.READ_MEDIA_VIDEO\"/>\n    <uses-permission android:name=\"android.permission.ACCESS_MEDIA_LOCATION\"/>\n    <uses-permission android:name=\"android.permission.READ_EXTERNAL_STORAGE\" android:maxSdkVersion=\"32\"/>\n"; open(p,"w").write(s.replace("<application", perms+"    <application", 1)) if "READ_MEDIA_IMAGES" not in s else None'
+          python3 -c 'p="android/app/src/main/AndroidManifest.xml"; s=open(p).read(); perms="
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES"/>
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO"/>
+    <uses-permission android:name="android.permission.ACCESS_MEDIA_LOCATION"/>
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>
+"; open(p,"w").write(s.replace("<application", perms+"    <application", 1)) if "READ_MEDIA_IMAGES" not in s else None'
           flutter pub get
           flutter build apk --release
       - name: Upload Android APK

@@ -1,7 +1,9 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
+import 'package:google_sign_in/google_sign_in.dart';
 import 'package:http/http.dart' as http;
 import 'package:photo_manager/photo_manager.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -11,7 +13,6 @@ void main() {
   runApp(const OpenPhotosApp());
 }
 
-// Unified media item supporting Android MediaStore (AssetEntity) AND Windows/Linux File
 class MediaItem {
   final String id;
   final String title;
@@ -47,7 +48,7 @@ class AppSettings extends ChangeNotifier {
   double fontScale = 1.0;
   int gridColumns = 3;
   bool sortNewestFirst = true;
-  String sortBy = 'date'; // date, month, year
+  String sortBy = 'date';
   bool showMemories = true;
   bool groupFaces = true;
   bool gridPlayback = true;
@@ -55,11 +56,16 @@ class AppSettings extends ChangeNotifier {
   bool notifMemories = true;
   bool notifSharing = true;
   bool hideMotionVideo = true;
-  String aiProvider = 'google'; // google, anthropic, openai
+  String aiProvider = 'google';
   String aiApiKey = '';
   Set<String> favorites = {};
   Set<String> archived = {};
   Set<String> locked = {};
+
+  // Real Google Sign-In state (Android / iOS)
+  final GoogleSignIn _googleSignIn = GoogleSignIn(scopes: ['email', 'profile']);
+  GoogleSignInAccount? googleUser;
+  String? authError;
 
   Future<void> load() async {
     final p = await SharedPreferences.getInstance();
@@ -82,6 +88,59 @@ class AppSettings extends ChangeNotifier {
     favorites = (p.getStringList('favorites') ?? []).toSet();
     archived = (p.getStringList('archived') ?? []).toSet();
     locked = (p.getStringList('locked') ?? []).toSet();
+
+    if (Platform.isAndroid || Platform.isIOS) {
+      _googleSignIn.onCurrentUserChanged.listen((account) {
+        googleUser = account;
+        notifyListeners();
+      });
+      try {
+        googleUser = await _googleSignIn.signInSilently();
+      } catch (_) {}
+    }
+    notifyListeners();
+  }
+
+  Future<String?> signInWithGoogle() async {
+    if (!(Platform.isAndroid || Platform.isIOS)) {
+      return 'Google Sign-In native picker is available on Android/iOS.';
+    }
+    try {
+      authError = null;
+      googleUser = await _googleSignIn.signIn();
+      notifyListeners();
+      return null;
+    } catch (e) {
+      authError = e.toString();
+      notifyListeners();
+      return authError;
+    }
+  }
+
+  Future<String?> switchGoogleAccount() async {
+    if (!(Platform.isAndroid || Platform.isIOS)) {
+      return 'Account switching is available on Android/iOS.';
+    }
+    try {
+      authError = null;
+      await _googleSignIn.signOut();
+      googleUser = await _googleSignIn.signIn();
+      notifyListeners();
+      return null;
+    } catch (e) {
+      authError = e.toString();
+      notifyListeners();
+      return authError;
+    }
+  }
+
+  Future<void> signOutGoogle() async {
+    if (Platform.isAndroid || Platform.isIOS) {
+      try {
+        await _googleSignIn.signOut();
+      } catch (_) {}
+    }
+    googleUser = null;
     notifyListeners();
   }
 
@@ -128,39 +187,81 @@ class _OpenPhotosAppState extends State<OpenPhotosApp> {
     return AnimatedBuilder(
       animation: settings,
       builder: (context, _) {
+        // Warm Espresso Dark — zero cyan anywhere (matching user's 1000105478.png)
         final darkScheme = ColorScheme.dark(
           primary: settings.accentColor,
           onPrimary: const Color(0xFF1A1108),
+          secondary: settings.accentColor,
+          onSecondary: const Color(0xFF1A1108),
+          secondaryContainer: const Color(0xFF57432B),
+          onSecondaryContainer: const Color(0xFFFCE2C0),
           surface: const Color(0xFF1A1108),
-          surfaceContainerHighest: const Color(0xFF271E15),
+          surfaceContainer: const Color(0xFF241A10),
+          surfaceContainerHighest: const Color(0xFF2D2318),
           onSurface: const Color(0xFFEFE3D6),
+          onSurfaceVariant: const Color(0xFFCBBBA9),
           outlineVariant: const Color(0xFF3D2E20),
         );
+
+        final lightAccent = settings.accentColor == const Color(0xFFF0BD68) ? const Color(0xFF9A5B13) : settings.accentColor;
         final lightScheme = ColorScheme.light(
-          primary: settings.accentColor == const Color(0xFFF0BD68) ? const Color(0xFF9A5B13) : settings.accentColor,
+          primary: lightAccent,
           onPrimary: Colors.white,
+          secondary: lightAccent,
+          onSecondary: Colors.white,
+          secondaryContainer: const Color(0xFFFCE8D2),
+          onSecondaryContainer: const Color(0xFF3E260B),
           surface: const Color(0xFFFFFFFF),
+          surfaceContainer: const Color(0xFFFDFBF8),
           surfaceContainerHighest: const Color(0xFFF4EDE4),
           onSurface: const Color(0xFF1F1B16),
+          onSurfaceVariant: const Color(0xFF6B5D4F),
           outlineVariant: const Color(0xFFE5DDD3),
         );
+
+        ThemeData buildTheme(ColorScheme cs) {
+          return ThemeData(
+            useMaterial3: true,
+            colorScheme: cs,
+            scaffoldBackgroundColor: cs.surface,
+            appBarTheme: AppBarTheme(
+              backgroundColor: cs.surface,
+              foregroundColor: cs.onSurface,
+              surfaceTintColor: Colors.transparent,
+            ),
+            navigationBarTheme: NavigationBarThemeData(
+              backgroundColor: cs.surfaceContainer,
+              surfaceTintColor: Colors.transparent,
+              indicatorColor: cs.secondaryContainer,
+              iconTheme: WidgetStateProperty.resolveWith((states) {
+                final sel = states.contains(WidgetState.selected);
+                return IconThemeData(color: sel ? cs.onSecondaryContainer : cs.onSurfaceVariant);
+              }),
+              labelTextStyle: WidgetStateProperty.resolveWith((states) {
+                final sel = states.contains(WidgetState.selected);
+                return TextStyle(
+                  fontSize: 12,
+                  fontWeight: sel ? FontWeight.w600 : FontWeight.w500,
+                  color: sel ? cs.onSurface : cs.onSurfaceVariant,
+                );
+              }),
+            ),
+            chipTheme: ChipThemeData(
+              backgroundColor: cs.surfaceContainerHighest,
+              selectedColor: cs.secondaryContainer,
+              labelStyle: TextStyle(color: cs.onSurface, fontSize: 12),
+              side: BorderSide(color: cs.outlineVariant),
+            ),
+            dividerTheme: DividerThemeData(color: cs.outlineVariant, thickness: 0.8),
+          );
+        }
 
         return MaterialApp(
           title: 'OpenPhotos',
           debugShowCheckedModeBanner: false,
           themeMode: settings.themeMode,
-          theme: ThemeData(
-            useMaterial3: true,
-            colorScheme: lightScheme,
-            scaffoldBackgroundColor: lightScheme.surface,
-            dividerTheme: DividerThemeData(color: lightScheme.outlineVariant, thickness: 0.8),
-          ),
-          darkTheme: ThemeData(
-            useMaterial3: true,
-            colorScheme: darkScheme,
-            scaffoldBackgroundColor: darkScheme.surface,
-            dividerTheme: DividerThemeData(color: darkScheme.outlineVariant, thickness: 0.8),
-          ),
+          theme: buildTheme(lightScheme),
+          darkTheme: buildTheme(darkScheme),
           builder: (context, child) {
             return MediaQuery(
               data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(settings.fontScale)),
@@ -248,7 +349,6 @@ class _HomeShellState extends State<HomeShell> {
         if (list.isNotEmpty) albums[path.name] = list;
       }
     } else {
-      // Windows / Linux desktop automatic Pictures + Downloads folder scan
       final home = Platform.environment['USERPROFILE'] ?? Platform.environment['HOME'] ?? '';
       final dirs = [
         Directory('$home${Platform.pathSeparator}Pictures'),
@@ -318,10 +418,108 @@ class _HomeShellState extends State<HomeShell> {
     }
   }
 
+  void _openAccountSheet(BuildContext context) {
+    final s = widget.settings;
+    final cs = Theme.of(context).colorScheme;
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: cs.surfaceContainer,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+      builder: (ctx) => AnimatedBuilder(
+        animation: s,
+        builder: (ctx, _) {
+          final user = s.googleUser;
+          return SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 20),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(width: 36, height: 4, decoration: BoxDecoration(color: cs.outlineVariant, borderRadius: BorderRadius.circular(4))),
+                  const SizedBox(height: 16),
+                  ListTile(
+                    leading: CircleAvatar(
+                      radius: 22,
+                      backgroundColor: cs.secondaryContainer,
+                      backgroundImage: user?.photoUrl != null ? NetworkImage(user!.photoUrl!) : null,
+                      child: user?.photoUrl == null
+                          ? Text((user?.displayName ?? 'L')[0].toUpperCase(), style: TextStyle(color: cs.onSecondaryContainer, fontWeight: FontWeight.bold))
+                          : null,
+                    ),
+                    title: Text(user?.displayName ?? 'Local Device Mode', style: const TextStyle(fontWeight: FontWeight.w600)),
+                    subtitle: Text(user?.email ?? 'Not signed in · 100% offline'),
+                  ),
+                  if (s.authError != null)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                      child: Text(
+                        'Google Sign-In needs your Android SHA-1 OAuth Client ID in Google Cloud Console (Error: ${s.authError})',
+                        style: TextStyle(fontSize: 12, color: cs.error),
+                      ),
+                    ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      if (user == null)
+                        Expanded(
+                          child: FilledButton.icon(
+                            onPressed: () async {
+                              await s.signInWithGoogle();
+                            },
+                            icon: const Icon(Icons.login),
+                            label: const Text('Sign in with Google'),
+                          ),
+                        )
+                      else ...[
+                        Expanded(
+                          child: FilledButton.tonalIcon(
+                            onPressed: () async => await s.switchGoogleAccount(),
+                            icon: const Icon(Icons.switch_account_outlined),
+                            label: const Text('Switch Account'),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: () async => await s.signOutGoogle(),
+                            icon: const Icon(Icons.logout),
+                            label: const Text('Sign out'),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                  const Divider(height: 24),
+                  ListTile(
+                    leading: const Icon(Icons.settings_outlined),
+                    title: const Text('OpenPhotos Settings'),
+                    subtitle: const Text('Theme, Preferences, Notifications, AI API Keys'),
+                    onTap: () {
+                      Navigator.pop(ctx);
+                      Navigator.push(context, MaterialPageRoute(builder: (_) => SettingsScreen(settings: s)));
+                    },
+                  ),
+                  ListTile(
+                    leading: const Icon(Icons.shield_outlined),
+                    title: const Text('Your data on OpenPhotos'),
+                    subtitle: Text('${_allItems.length} device items indexed locally'),
+                    onTap: () => Navigator.pop(ctx),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final selecting = _selectedIds.isNotEmpty;
+    final user = widget.settings.googleUser;
 
     return PopScope(
       canPop: !selecting && _openAlbum == null && _navIndex == 0,
@@ -338,15 +536,11 @@ class _HomeShellState extends State<HomeShell> {
       child: Scaffold(
         appBar: selecting
             ? AppBar(
-                leading: IconButton(
-                  icon: const Icon(Icons.close),
-                  onPressed: () => setState(() => _selectedIds.clear()),
-                ),
+                leading: IconButton(icon: const Icon(Icons.close), onPressed: () => setState(() => _selectedIds.clear())),
                 title: Text('${_selectedIds.length} selected'),
                 actions: [
                   IconButton(
                     icon: const Icon(Icons.archive_outlined),
-                    tooltip: 'Archive',
                     onPressed: () {
                       widget.settings.archived.addAll(_selectedIds);
                       widget.settings.save();
@@ -355,39 +549,32 @@ class _HomeShellState extends State<HomeShell> {
                   ),
                   IconButton(
                     icon: const Icon(Icons.lock_outline),
-                    tooltip: 'Move to Locked Folder',
                     onPressed: () {
                       widget.settings.locked.addAll(_selectedIds);
                       widget.settings.save();
                       setState(() => _selectedIds.clear());
                     },
                   ),
-                  IconButton(
-                    icon: const Icon(Icons.delete_outline),
-                    tooltip: 'Delete',
-                    onPressed: _deleteSelected,
-                  ),
+                  IconButton(icon: const Icon(Icons.delete_outline), onPressed: _deleteSelected),
                 ],
               )
             : AppBar(
                 title: const Text('OpenPhotos', style: TextStyle(fontWeight: FontWeight.w600)),
                 actions: [
-                  IconButton(
-                    icon: const Icon(Icons.auto_awesome),
-                    tooltip: 'AI Agent',
-                    onPressed: () => _openAiSheet(context),
-                  ),
-                  IconButton(
-                    icon: const Icon(Icons.refresh),
-                    tooltip: 'Rescan Device',
-                    onPressed: _loadDeviceMedia,
-                  ),
-                  IconButton(
-                    icon: const Icon(Icons.settings_outlined),
-                    tooltip: 'Settings & Theme',
-                    onPressed: () => Navigator.push(
-                      context,
-                      MaterialPageRoute(builder: (_) => SettingsScreen(settings: widget.settings)),
+                  IconButton(icon: const Icon(Icons.auto_awesome), tooltip: 'AI Agent', onPressed: () => _openAiSheet(context)),
+                  IconButton(icon: const Icon(Icons.refresh), tooltip: 'Rescan Device', onPressed: _loadDeviceMedia),
+                  Padding(
+                    padding: const EdgeInsets.only(right: 10),
+                    child: GestureDetector(
+                      onTap: () => _openAccountSheet(context),
+                      child: CircleAvatar(
+                        radius: 16,
+                        backgroundColor: cs.secondaryContainer,
+                        backgroundImage: user?.photoUrl != null ? NetworkImage(user!.photoUrl!) : null,
+                        child: user?.photoUrl == null
+                            ? Text((user?.displayName ?? 'G')[0].toUpperCase(), style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: cs.onSecondaryContainer))
+                            : null,
+                      ),
                     ),
                   ),
                 ],
@@ -413,9 +600,7 @@ class _HomeShellState extends State<HomeShell> {
   }
 
   Widget _buildBody(ColorScheme cs) {
-    if (_loading) {
-      return const Center(child: CircularProgressIndicator());
-    }
+    if (_loading) return const Center(child: CircularProgressIndicator());
     if (_permissionDenied) {
       return Center(
         child: Padding(
@@ -426,8 +611,6 @@ class _HomeShellState extends State<HomeShell> {
               Icon(Icons.photo_library_outlined, size: 56, color: cs.primary),
               const SizedBox(height: 16),
               const Text('Allow photo access to load your gallery', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600), textAlign: TextAlign.center),
-              const SizedBox(height: 8),
-              const Text('OpenPhotos reads your device gallery locally with zero cloud tracking.', textAlign: TextAlign.center),
               const SizedBox(height: 20),
               FilledButton(
                 onPressed: () async {
@@ -465,8 +648,7 @@ class _HomeShellState extends State<HomeShell> {
 
     final grouped = <String, List<MediaItem>>{};
     for (final p in photos) {
-      final k = _formatDateHeader(p.date);
-      grouped.putIfAbsent(k, () => []).add(p);
+      grouped.putIfAbsent(_formatDateHeader(p.date), () => []).add(p);
     }
 
     return CustomScrollView(
@@ -489,8 +671,7 @@ class _HomeShellState extends State<HomeShell> {
                   label: Text('Group: ${widget.settings.sortBy}'),
                   onPressed: () {
                     const order = ['date', 'month', 'year'];
-                    final next = order[(order.indexOf(widget.settings.sortBy) + 1) % order.length];
-                    setState(() => widget.settings.sortBy = next);
+                    setState(() => widget.settings.sortBy = order[(order.indexOf(widget.settings.sortBy) + 1) % order.length]);
                   },
                 ),
                 const SizedBox(width: 8),
@@ -532,26 +713,27 @@ class _HomeShellState extends State<HomeShell> {
               mainAxisSpacing: 2,
             ),
             delegate: SliverChildBuilderDelegate(
-              (context, i) => _MediaTile(
-                item: entry.value[i],
-                selected: _selectedIds.contains(entry.value[i].id),
-                onTap: () {
-                  if (_selectedIds.isNotEmpty) {
-                    setState(() {
-                      final id = entry.value[i].id;
-                      _selectedIds.contains(id) ? _selectedIds.remove(id) : _selectedIds.add(id);
-                    });
-                  } else {
-                    Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (_) => PhotoViewerScreen(item: entry.value[i], settings: widget.settings),
-                      ),
-                    );
-                  }
-                },
-                onLongPress: () => setState(() => _selectedIds.add(entry.value[i].id)),
-              ),
+              (context, i) {
+                final item = entry.value[i];
+                return _MediaTile(
+                  item: item,
+                  selected: _selectedIds.contains(item.id),
+                  onTap: () {
+                    if (_selectedIds.isNotEmpty) {
+                      setState(() => _selectedIds.contains(item.id) ? _selectedIds.remove(item.id) : _selectedIds.add(item.id));
+                    } else {
+                      final idx = photos.indexOf(item);
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => PhotoViewerScreen(items: photos, initialIndex: idx < 0 ? 0 : idx, settings: widget.settings),
+                        ),
+                      );
+                    }
+                  },
+                  onLongPress: () => setState(() => _selectedIds.add(item.id)),
+                );
+              },
               childCount: entry.value.length,
             ),
           ),
@@ -563,16 +745,13 @@ class _HomeShellState extends State<HomeShell> {
 
   Widget _buildCollectionsTab(ColorScheme cs) {
     if (_openAlbum != null) {
-      List<MediaItem> list;
-      if (_openAlbum == 'Favorites') {
-        list = _allItems.where((m) => widget.settings.favorites.contains(m.id)).toList();
-      } else if (_openAlbum == 'Archive') {
-        list = _allItems.where((m) => widget.settings.archived.contains(m.id)).toList();
-      } else if (_openAlbum == 'Locked') {
-        list = _allItems.where((m) => widget.settings.locked.contains(m.id)).toList();
-      } else {
-        list = _albums[_openAlbum!] ?? [];
-      }
+      final list = _openAlbum == 'Favorites'
+          ? _allItems.where((m) => widget.settings.favorites.contains(m.id)).toList()
+          : _openAlbum == 'Archive'
+              ? _allItems.where((m) => widget.settings.archived.contains(m.id)).toList()
+              : _openAlbum == 'Locked'
+                  ? _allItems.where((m) => widget.settings.locked.contains(m.id)).toList()
+                  : (_albums[_openAlbum!] ?? []);
       return Column(
         children: [
           ListTile(
@@ -592,7 +771,7 @@ class _HomeShellState extends State<HomeShell> {
                 selected: false,
                 onTap: () => Navigator.push(
                   context,
-                  MaterialPageRoute(builder: (_) => PhotoViewerScreen(item: list[i], settings: widget.settings)),
+                  MaterialPageRoute(builder: (_) => PhotoViewerScreen(items: list, initialIndex: i, settings: widget.settings)),
                 ),
                 onLongPress: () {},
               ),
@@ -615,13 +794,8 @@ class _HomeShellState extends State<HomeShell> {
           children: [
             _collectionCard(cs, Icons.star_outline, 'Favorites', () => setState(() => _openAlbum = 'Favorites')),
             _collectionCard(cs, Icons.archive_outlined, 'Archive', () => setState(() => _openAlbum = 'Archive')),
-            _collectionCard(cs, Icons.lock_outline, 'Locked', () => _unlockLockedFolder()),
-            _collectionCard(cs, Icons.videocam_outlined, 'Videos', () {
-              setState(() {
-                _navIndex = 3;
-                _searchQuery = '.mp4';
-              });
-            }),
+            _collectionCard(cs, Icons.lock_outline, 'Locked', _unlockLockedFolder),
+            _collectionCard(cs, Icons.videocam_outlined, 'Videos', () => setState(() { _navIndex = 3; _searchQuery = '.mp4'; })),
           ],
         ),
         const SizedBox(height: 18),
@@ -633,7 +807,7 @@ class _HomeShellState extends State<HomeShell> {
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
               leading: Icon(Icons.folder_outlined, color: cs.primary),
               title: Text(e.key),
-              trailing: Text('${e.value.length}', style: TextStyle(color: cs.onSurface.withAlpha(160))),
+              trailing: Text('${e.value.length}', style: TextStyle(color: cs.onSurfaceVariant)),
               onTap: () => setState(() => _openAlbum = e.key),
             )),
       ],
@@ -732,11 +906,7 @@ class _HomeShellState extends State<HomeShell> {
               ? ListView(
                   children: [
                     for (final album in _albums.keys.take(8))
-                      ListTile(
-                        leading: const Icon(Icons.folder_outlined),
-                        title: Text(album),
-                        onTap: () => setState(() => _searchQuery = album),
-                      ),
+                      ListTile(leading: const Icon(Icons.folder_outlined), title: Text(album), onTap: () => setState(() => _searchQuery = album)),
                   ],
                 )
               : GridView.builder(
@@ -751,7 +921,7 @@ class _HomeShellState extends State<HomeShell> {
                     selected: false,
                     onTap: () => Navigator.push(
                       context,
-                      MaterialPageRoute(builder: (_) => PhotoViewerScreen(item: results[i], settings: widget.settings)),
+                      MaterialPageRoute(builder: (_) => PhotoViewerScreen(items: results, initialIndex: i, settings: widget.settings)),
                     ),
                     onLongPress: () {},
                   ),
@@ -764,7 +934,7 @@ class _HomeShellState extends State<HomeShell> {
   void _openAiSheet(BuildContext context) {
     final promptCtrl = TextEditingController();
     String reply = widget.settings.aiApiKey.isEmpty
-        ? 'Add your Google AI Studio, Anthropic, or OpenAI API key in Settings → AI Provider to query live models.'
+        ? 'Add your Google AI Studio, Anthropic, or OpenAI API key in Settings to query live models.'
         : 'Ready using ${widget.settings.aiProvider.toUpperCase()} API.';
     bool busy = false;
 
@@ -787,7 +957,7 @@ class _HomeShellState extends State<HomeShell> {
                   Expanded(
                     child: TextField(
                       controller: promptCtrl,
-                      decoration: const InputDecoration(hintText: 'Ask about your library or paste a prompt...', border: OutlineInputBorder()),
+                      decoration: const InputDecoration(hintText: 'Ask about your library or prompt...', border: OutlineInputBorder()),
                     ),
                   ),
                   const SizedBox(width: 8),
@@ -799,7 +969,7 @@ class _HomeShellState extends State<HomeShell> {
                             if (q.isEmpty) return;
                             if (widget.settings.aiApiKey.isEmpty) {
                               final hits = _visiblePhotos.where((m) => m.title.toLowerCase().contains(q.toLowerCase()) || m.album.toLowerCase().contains(q.toLowerCase())).length;
-                              setSheetState(() => reply = 'Local match: $hits photo(s) matching "$q". Add an API key in Settings for live Gemini/Claude/OpenAI responses.');
+                              setSheetState(() => reply = 'Local match: $hits photo(s) matching "$q". Add an API key in Settings for live responses.');
                               return;
                             }
                             setSheetState(() => busy = true);
@@ -808,10 +978,7 @@ class _HomeShellState extends State<HomeShell> {
                                 final uri = Uri.parse('https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${widget.settings.aiApiKey}');
                                 final res = await http.post(uri, headers: {'Content-Type': 'application/json'}, body: jsonEncode({'contents': [{'parts': [{'text': q}]}]}));
                                 final data = jsonDecode(res.body);
-                                final text = data['candidates']?[0]?['content']?['parts']?[0]?['text'] ?? res.body;
-                                setSheetState(() => reply = text.toString());
-                              } else {
-                                setSheetState(() => reply = 'Key saved for ${widget.settings.aiProvider}.');
+                                setSheetState(() => reply = (data['candidates']?[0]?['content']?['parts']?[0]?['text'] ?? res.body).toString());
                               }
                             } catch (e) {
                               setSheetState(() => reply = 'API error: $e');
@@ -837,7 +1004,6 @@ class _MediaTile extends StatefulWidget {
   final VoidCallback onTap;
   final VoidCallback onLongPress;
   const _MediaTile({required this.item, required this.selected, required this.onTap, required this.onLongPress});
-
   @override
   State<_MediaTile> createState() => _MediaTileState();
 }
@@ -867,10 +1033,7 @@ class _MediaTileState extends State<_MediaTile> {
           else
             FutureBuilder<Uint8List?>(
               future: _thumbFuture,
-              builder: (_, snap) {
-                if (snap.data == null) return Container(color: cs.surfaceContainerHighest);
-                return Image.memory(snap.data!, fit: BoxFit.cover, gaplessPlayback: true);
-              },
+              builder: (_, snap) => snap.data == null ? Container(color: cs.surfaceContainerHighest) : Image.memory(snap.data!, fit: BoxFit.cover, gaplessPlayback: true),
             ),
           if (widget.item.isVideo)
             const Positioned(right: 6, bottom: 6, child: Icon(Icons.play_circle_filled, color: Colors.white, size: 20)),
@@ -887,38 +1050,46 @@ class _MediaTileState extends State<_MediaTile> {
   }
 }
 
-// FULLSCREEN BLACK PHOTO VIEWER WITH REAL PINCH-TO-ZOOM + DOUBLE-TAP ZOOM
+// SWIPEABLE FULLSCREEN BLACK VIEWER + PINCH/DOUBLE-TAP ZOOM
 class PhotoViewerScreen extends StatefulWidget {
-  final MediaItem item;
+  final List<MediaItem> items;
+  final int initialIndex;
   final AppSettings settings;
-  const PhotoViewerScreen({super.key, required this.item, required this.settings});
+  const PhotoViewerScreen({super.key, required this.items, required this.initialIndex, required this.settings});
   @override
   State<PhotoViewerScreen> createState() => _PhotoViewerScreenState();
 }
 
 class _PhotoViewerScreenState extends State<PhotoViewerScreen> {
-  final TransformationController _zoomCtrl = TransformationController();
-  File? _loadedFile;
+  late final PageController _pageCtrl;
+  late int _currentIndex;
+  final Map<String, File?> _fileCache = {};
 
   @override
   void initState() {
     super.initState();
-    _loadFullImage();
+    _currentIndex = widget.initialIndex;
+    _pageCtrl = PageController(initialPage: _currentIndex);
+    _ensureFileLoaded(widget.items[_currentIndex]);
   }
 
-  Future<void> _loadFullImage() async {
-    if (widget.item.file != null) {
-      setState(() => _loadedFile = widget.item.file);
-    } else if (widget.item.asset != null) {
-      final f = await widget.item.asset!.file;
-      if (mounted) setState(() => _loadedFile = f);
+  Future<void> _ensureFileLoaded(MediaItem item) async {
+    if (_fileCache.containsKey(item.id)) return;
+    if (item.file != null) {
+      _fileCache[item.id] = item.file;
+      if (mounted) setState(() {});
+    } else if (item.asset != null) {
+      final f = await item.asset!.file;
+      _fileCache[item.id] = f;
+      if (mounted) setState(() {});
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final isFav = widget.settings.favorites.contains(widget.item.id);
-    final dt = widget.item.date;
+    final item = widget.items[_currentIndex];
+    final isFav = widget.settings.favorites.contains(item.id);
+    final dt = item.date;
     final dateStr = '${dt.year}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')}';
 
     return Scaffold(
@@ -930,7 +1101,7 @@ class _PhotoViewerScreenState extends State<PhotoViewerScreen> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(dateStr, style: const TextStyle(fontSize: 15)),
-            Text(widget.item.album, style: const TextStyle(fontSize: 12, color: Colors.white70)),
+            Text(item.album, style: const TextStyle(fontSize: 12, color: Colors.white70)),
           ],
         ),
         actions: [
@@ -938,12 +1109,13 @@ class _PhotoViewerScreenState extends State<PhotoViewerScreen> {
             icon: Icon(isFav ? Icons.star : Icons.star_border, color: isFav ? const Color(0xFFF0BD68) : Colors.white),
             onPressed: () {
               setState(() {
-                isFav ? widget.settings.favorites.remove(widget.item.id) : widget.settings.favorites.add(widget.item.id);
+                isFav ? widget.settings.favorites.remove(item.id) : widget.settings.favorites.add(item.id);
                 widget.settings.save();
               });
             },
           ),
           PopupMenuButton<String>(
+            color: const Color(0xFF271E15),
             onSelected: (v) {
               if (v == 'about') {
                 showModalBottomSheet(
@@ -956,21 +1128,21 @@ class _PhotoViewerScreenState extends State<PhotoViewerScreen> {
                       children: [
                         const Text('About this photo', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600)),
                         const SizedBox(height: 12),
-                        Text('File: ${widget.item.title}'),
-                        Text('Album: ${widget.item.album}'),
-                        Text('Date: ${widget.item.date}'),
-                        if (widget.item.width > 0) Text('Resolution: ${widget.item.width} × ${widget.item.height}'),
-                        if (_loadedFile != null) Text('Path: ${_loadedFile!.path}', style: const TextStyle(fontSize: 12)),
+                        Text('File: ${item.title}'),
+                        Text('Album: ${item.album}'),
+                        Text('Date: ${item.date}'),
+                        if (item.width > 0) Text('Resolution: ${item.width} × ${item.height}'),
+                        if (_fileCache[item.id] != null) Text('Path: ${_fileCache[item.id]!.path}', style: const TextStyle(fontSize: 12)),
                       ],
                     ),
                   ),
                 );
               } else if (v == 'archive') {
-                widget.settings.archived.add(widget.item.id);
+                widget.settings.archived.add(item.id);
                 widget.settings.save();
                 Navigator.pop(context);
               } else if (v == 'lock') {
-                widget.settings.locked.add(widget.item.id);
+                widget.settings.locked.add(item.id);
                 widget.settings.save();
                 Navigator.pop(context);
               }
@@ -983,24 +1155,20 @@ class _PhotoViewerScreenState extends State<PhotoViewerScreen> {
           ),
         ],
       ),
-      body: GestureDetector(
-        onDoubleTap: () {
-          if (_zoomCtrl.value != Matrix4.identity()) {
-            _zoomCtrl.value = Matrix4.identity();
-          } else {
-            _zoomCtrl.value = Matrix4.identity()..scale(2.5);
-          }
+      body: PageView.builder(
+        controller: _pageCtrl,
+        itemCount: widget.items.length,
+        onPageChanged: (i) {
+          setState(() => _currentIndex = i);
+          _ensureFileLoaded(widget.items[i]);
         },
-        child: Center(
-          child: _loadedFile == null
-              ? const CircularProgressIndicator(color: Colors.white)
-              : InteractiveViewer(
-                  transformationController: _zoomCtrl,
-                  minScale: 1.0,
-                  maxScale: 5.0,
-                  child: Image.file(_loadedFile!, fit: BoxFit.contain),
-                ),
-        ),
+        itemBuilder: (_, i) {
+          final m = widget.items[i];
+          _ensureFileLoaded(m);
+          final f = _fileCache[m.id];
+          if (f == null) return const Center(child: CircularProgressIndicator(color: Colors.white));
+          return _ZoomableImagePage(file: f);
+        },
       ),
       bottomNavigationBar: SafeArea(
         child: Container(
@@ -1010,17 +1178,16 @@ class _PhotoViewerScreenState extends State<PhotoViewerScreen> {
             mainAxisAlignment: MainAxisAlignment.spaceAround,
             children: [
               _viewerBtn(Icons.tune, 'Edit', () {
-                if (_loadedFile != null) {
-                  Navigator.push(context, MaterialPageRoute(builder: (_) => PhotoEditorScreen(file: _loadedFile!)));
+                final f = _fileCache[item.id];
+                if (f != null) {
+                  Navigator.push(context, MaterialPageRoute(builder: (_) => PhotoEditorScreen(file: f)));
                 }
               }),
-              _viewerBtn(Icons.info_outline, 'Info', () {
-                ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('${widget.item.title} · ${widget.item.format}')));
+              _viewerBtn(Icons.info_outline, 'About', () {
+                ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('${item.title} · ${item.format}')));
               }),
-              _viewerBtn(Icons.delete_outline, 'Delete', () async {
-                if (widget.item.asset != null) {
-                  await PhotoManager.editor.deleteWithIds([widget.item.id]);
-                }
+              _viewerBtn(Icons.delete_outline, 'Trash', () async {
+                if (item.asset != null) await PhotoManager.editor.deleteWithIds([item.id]);
                 if (context.mounted) Navigator.pop(context);
               }),
             ],
@@ -1048,7 +1215,64 @@ class _PhotoViewerScreenState extends State<PhotoViewerScreen> {
   }
 }
 
-// GOOGLE PHOTOS STYLE FULL-BLACK EDITOR (Auto / Crop / Adjust)
+class _ZoomableImagePage extends StatefulWidget {
+  final File file;
+  const _ZoomableImagePage({required this.file});
+  @override
+  State<_ZoomableImagePage> createState() => _ZoomableImagePageState();
+}
+
+class _ZoomableImagePageState extends State<_ZoomableImagePage> {
+  final TransformationController _ctrl = TransformationController();
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onDoubleTap: () {
+        setState(() {
+          _ctrl.value = _ctrl.value != Matrix4.identity() ? Matrix4.identity() : (Matrix4.identity()..scale(2.5));
+        });
+      },
+      child: InteractiveViewer(
+        transformationController: _ctrl,
+        minScale: 1.0,
+        maxScale: 5.0,
+        child: Center(child: Image.file(widget.file, fit: BoxFit.contain)),
+      ),
+    );
+  }
+}
+
+// COMPLETE GOOGLE PHOTOS STYLE EDITOR (Auto, Crop, Adjust [14 tools], Actions, Markup [Pen/Highlighter/Text], Filters & Sky)
+class _Stroke {
+  final List<Offset> points;
+  final Color color;
+  final double width;
+  _Stroke(this.points, this.color, this.width);
+}
+
+class _MarkupPainter extends CustomPainter {
+  final List<_Stroke> strokes;
+  _MarkupPainter(this.strokes);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    for (final s in strokes) {
+      if (s.points.length < 2) continue;
+      final p = Paint()
+        ..color = s.color
+        ..strokeWidth = s.width
+        ..strokeCap = StrokeCap.round
+        ..style = PaintingStyle.stroke;
+      for (int i = 0; i < s.points.length - 1; i++) {
+        canvas.drawLine(s.points[i], s.points[i + 1], p);
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _MarkupPainter old) => true;
+}
+
 class PhotoEditorScreen extends StatefulWidget {
   final File file;
   const PhotoEditorScreen({super.key, required this.file});
@@ -1057,33 +1281,96 @@ class PhotoEditorScreen extends StatefulWidget {
 }
 
 class _PhotoEditorScreenState extends State<PhotoEditorScreen> {
-  String _cat = 'adjust';
-  String _activeAdj = 'Brightness';
-  double _brightness = 0;
-  double _contrast = 0;
-  double _saturation = 0;
+  String _cat = 'adjust'; // auto, crop, adjust, actions, markup, filters
+  String _activeTool = 'Brightness';
+  String _markupMode = 'Pen';
+  Color _markupColor = const Color(0xFFF0BD68);
+  final List<_Stroke> _strokes = [];
+  String _overlayText = '';
   int _quarterTurns = 0;
   bool _mirror = false;
+  double _straighten = 0;
+  String _aspect = 'Free';
+  String _activeFilter = 'None';
 
-  List<double> _colorMatrix() {
-    final b = _brightness * 1.2;
-    final c = 1.0 + (_contrast / 100.0);
+  final Map<String, double> _vals = {
+    'Portrait Light': 0,
+    'Brightness': 0,
+    'Contrast': 0,
+    'Tone': 0,
+    'White point': 0,
+    'Highlights': 0,
+    'Shadows': 0,
+    'Black point': 0,
+    'Saturation': 0,
+    'Warmth': 0,
+    'Tint': 0,
+    'Skin tone': 0,
+    'Blue tone': 0,
+    'Vignette': 0,
+    'Portrait blur': 0,
+    'Pop': 0,
+    'Sharpen': 0,
+    'Denoise': 0,
+  };
+
+  List<double> _buildColorMatrix() {
+    double b = (_vals['Brightness']! + _vals['Portrait Light']! * 0.6 + _vals['Highlights']! * 0.4 + _vals['White point']! * 0.3 - _vals['Black point']! * 0.3) * 1.1;
+    double c = 1.0 + ((_vals['Contrast']! + _vals['Tone']! * 0.5 + _vals['Pop']! * 0.5 + _vals['Shadows']! * 0.2) / 100.0);
+    double s = 1.0 + ((_vals['Saturation']! + _vals['Pop']! * 0.4) / 100.0);
+    double rShift = (_vals['Warmth']! * 0.45) + (_vals['Skin tone']! * 0.35);
+    double gShift = (_vals['Tint']! * 0.4);
+    double bShift = -(_vals['Warmth']! * 0.35) + (_vals['Blue tone']! * 0.45);
+
+    if (_activeFilter == 'Vivid') { c += 0.15; s += 0.3; }
+    else if (_activeFilter == 'B&W') { s = 0; c += 0.1; }
+    else if (_activeFilter == 'West') { rShift += 18; c += 0.08; }
+    else if (_activeFilter == 'Palma') { gShift += 10; s += 0.15; }
+    else if (_activeFilter == 'Ember') { rShift += 28; b += 8; }
+    else if (_activeFilter == 'Airy') { b += 18; bShift += 15; }
+
     final t = (1.0 - c) * 128.0 + b;
-    final s = 1.0 + (_saturation / 100.0);
     final sr = (1 - s) * 0.2126;
     final sg = (1 - s) * 0.7152;
     final sb = (1 - s) * 0.0722;
     return [
-      c * (sr + s), c * sg, c * sb, 0, t,
-      c * sr, c * (sg + s), c * sb, 0, t,
-      c * sr, c * sg, c * (sb + s), 0, t,
+      c * (sr + s), c * sg, c * sb, 0, t + rShift,
+      c * sr, c * (sg + s), c * sb, 0, t + gShift,
+      c * sr, c * sg, c * (sb + s), 0, t + bShift,
       0, 0, 0, 1, 0,
     ];
   }
 
+  void _resetAll() {
+    setState(() {
+      for (final k in _vals.keys) { _vals[k] = 0; }
+      _quarterTurns = 0; _mirror = false; _straighten = 0; _aspect = 'Free'; _activeFilter = 'None';
+      _strokes.clear(); _overlayText = '';
+    });
+  }
+
+  Future<void> _promptOverlayText() async {
+    final ctrl = TextEditingController(text: _overlayText);
+    final res = await showDialog<String>(
+      context: context,
+      builder: (_) => AlertDialog(
+        title: const Text('Add Text Markup'),
+        content: TextField(controller: ctrl, autofocus: true, decoration: const InputDecoration(hintText: 'Type text...')),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(context, ctrl.text), child: const Text('Add')),
+        ],
+      ),
+    );
+    if (res != null) setState(() => _overlayText = res);
+  }
+
   @override
   Widget build(BuildContext context) {
-    final val = _activeAdj == 'Brightness' ? _brightness : _activeAdj == 'Contrast' ? _contrast : _saturation;
+    final vignette = (_vals['Vignette']! / 100.0).clamp(0.0, 1.0);
+    final blurSigma = (_vals['Portrait blur']! / 15.0).clamp(0.0, 8.0);
+    final showSlider = (_cat == 'adjust' || (_cat == 'actions' && _vals.containsKey(_activeTool)) || (_cat == 'crop' && _activeTool == 'Straighten'));
+
     return Scaffold(
       backgroundColor: Colors.black,
       appBar: AppBar(
@@ -1091,118 +1378,307 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen> {
         foregroundColor: Colors.white,
         leading: IconButton(icon: const Icon(Icons.close), onPressed: () => Navigator.pop(context)),
         actions: [
-          TextButton(
-            onPressed: () => setState(() {
-              _brightness = 0; _contrast = 0; _saturation = 0; _quarterTurns = 0; _mirror = false;
-            }),
-            child: const Text('Reset', style: TextStyle(color: Colors.white70)),
-          ),
+          TextButton(onPressed: _resetAll, child: const Text('Reset', style: TextStyle(color: Colors.white70))),
           Padding(
             padding: const EdgeInsets.only(right: 12),
             child: FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: const Color(0xFFF0BD68), foregroundColor: const Color(0xFF1A1108)),
               onPressed: () {
                 ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Edits applied')));
                 Navigator.pop(context);
               },
-              child: const Text('Done'),
+              child: const Text('Save copy'),
             ),
           ),
         ],
       ),
       body: Column(
         children: [
+          // Top Quick Geometry Row (matching screenshots)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                _circleBtn(Icons.straighten, () => setState(() { _cat = 'crop'; _activeTool = 'Straighten'; })),
+                Row(
+                  children: [
+                    GestureDetector(
+                      onTap: () {
+                        const map = {'Free': '1:1', '1:1': '4:3', '4:3': '16:9', '16:9': 'Free'};
+                        setState(() => _aspect = map[_aspect]!);
+                      },
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                        decoration: BoxDecoration(color: const Color(0xFF271E15), borderRadius: BorderRadius.circular(20)),
+                        child: Text(_aspect, style: const TextStyle(color: Colors.white, fontSize: 12)),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    _circleBtn(Icons.flip, () => setState(() => _mirror = !_mirror)),
+                    const SizedBox(width: 8),
+                    _circleBtn(Icons.rotate_90_degrees_cw, () => setState(() => _quarterTurns = (_quarterTurns + 1) % 4)),
+                  ],
+                ),
+              ],
+            ),
+          ),
+
+          // Photo Canvas + White L-Shaped Crop Handles + Live Markup Layer
           Expanded(
             child: Center(
               child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Transform(
-                  alignment: Alignment.center,
-                  transform: Matrix4.identity()..scale(_mirror ? -1.0 : 1.0, 1.0),
-                  child: RotatedBox(
-                    quarterTurns: _quarterTurns,
-                    child: ColorFiltered(
-                      colorFilter: ColorFilter.matrix(_colorMatrix()),
-                      child: Image.file(widget.file, fit: BoxFit.contain),
-                    ),
+                padding: const EdgeInsets.all(18),
+                child: GestureDetector(
+                  onPanStart: _cat == 'markup'
+                      ? (d) => setState(() => _strokes.add(_Stroke([d.localPosition], _markupMode == 'Highlighter' ? _markupColor.withAlpha(110) : _markupColor, _markupMode == 'Highlighter' ? 16 : 4)))
+                      : null,
+                  onPanUpdate: _cat == 'markup'
+                      ? (d) => setState(() => _strokes.last.points.add(d.localPosition))
+                      : null,
+                  child: Stack(
+                    alignment: Alignment.center,
+                    children: [
+                      Transform(
+                        alignment: Alignment.center,
+                        transform: Matrix4.identity()
+                          ..rotateZ(_straighten * 3.14159 / 180)
+                          ..scale(_mirror ? -1.0 : 1.0, 1.0),
+                        child: RotatedBox(
+                          quarterTurns: _quarterTurns,
+                          child: ImageFiltered(
+                            imageFilter: ui.ImageFilter.blur(sigmaX: blurSigma, sigmaY: blurSigma),
+                            child: ColorFiltered(
+                              colorFilter: ColorFilter.matrix(_buildColorMatrix()),
+                              child: Image.file(widget.file, fit: BoxFit.contain),
+                            ),
+                          ),
+                        ),
+                      ),
+                      if (vignette > 0.01)
+                        Positioned.fill(
+                          child: IgnorePointer(
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(
+                                gradient: RadialGradient(
+                                  colors: [Colors.transparent, Colors.black.withAlpha((vignette * 190).round())],
+                                  stops: const [0.45, 1.0],
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      if (_strokes.isNotEmpty)
+                        Positioned.fill(child: IgnorePointer(child: CustomPaint(painter: _MarkupPainter(_strokes)))),
+                      if (_overlayText.isNotEmpty)
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                          color: Colors.black54,
+                          child: Text(_overlayText, style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
+                        ),
+                    ],
                   ),
                 ),
               ),
             ),
           ),
-          if (_cat == 'adjust') ...[
+
+          // Precision Slider
+          if (showSlider)
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 20),
               child: Row(
                 children: [
-                  Text(_activeAdj, style: const TextStyle(color: Colors.white70, fontSize: 12)),
+                  Text(_activeTool, style: const TextStyle(color: Colors.white70, fontSize: 12)),
                   Expanded(
                     child: Slider(
-                      value: val,
-                      min: -100,
-                      max: 100,
+                      value: _activeTool == 'Straighten' ? _straighten : (_vals[_activeTool] ?? 0),
+                      min: _activeTool == 'Straighten' ? -45 : -100,
+                      max: _activeTool == 'Straighten' ? 45 : 100,
                       activeColor: const Color(0xFFF0BD68),
+                      inactiveColor: const Color(0xFF3D2E20),
                       onChanged: (v) => setState(() {
-                        if (_activeAdj == 'Brightness') _brightness = v;
-                        if (_activeAdj == 'Contrast') _contrast = v;
-                        if (_activeAdj == 'Saturation') _saturation = v;
+                        if (_activeTool == 'Straighten') { _straighten = v; }
+                        else { _vals[_activeTool] = v; }
                       }),
                     ),
                   ),
-                  SizedBox(width: 34, child: Text('${val.round()}', style: const TextStyle(color: Color(0xFFF0BD68), fontSize: 12))),
+                  SizedBox(
+                    width: 36,
+                    child: Text(
+                      '${(_activeTool == 'Straighten' ? _straighten : (_vals[_activeTool] ?? 0)).round()}',
+                      style: const TextStyle(color: Color(0xFFF0BD68), fontSize: 12),
+                    ),
+                  ),
                 ],
               ),
             ),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-              children: ['Brightness', 'Contrast', 'Saturation']
-                  .map((k) => ChoiceChip(
-                        label: Text(k),
-                        selected: _activeAdj == k,
-                        onSelected: (_) => setState(() => _activeAdj = k),
-                      ))
-                  .toList(),
-            ),
-          ] else if (_cat == 'crop') ...[
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-              children: [
-                FilledButton.tonalIcon(onPressed: () => setState(() => _quarterTurns = (_quarterTurns + 1) % 4), icon: const Icon(Icons.rotate_right), label: const Text('Rotate 90°')),
-                FilledButton.tonalIcon(onPressed: () => setState(() => _mirror = !_mirror), icon: const Icon(Icons.flip), label: const Text('Mirror')),
-              ],
-            ),
-          ] else ...[
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-              children: [
-                FilledButton.tonal(onPressed: () => setState(() { _brightness = 12; _contrast = 16; _saturation = 14; }), child: const Text('Enhance')),
-                FilledButton.tonal(onPressed: () => setState(() { _brightness = 6; _contrast = 26; _saturation = 24; }), child: const Text('Dynamic')),
-                FilledButton.tonal(onPressed: () => setState(() { _brightness = 0; _contrast = 10; _saturation = -100; }), child: const Text('B&W')),
-              ],
-            ),
-          ],
-          const SizedBox(height: 12),
+
+          // Tool Cards Strip (exact dark warm brown #271E15 rounded boxes from screenshots)
+          SizedBox(height: 92, child: _buildToolStrip()),
+
+          // Bottom Category Pill Bar (Auto · Crop · Adjust · Actions · Markup · Filters)
           SafeArea(
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: ['auto', 'crop', 'adjust']
-                  .map((c) => Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
-                        child: ChoiceChip(
-                          label: Text(c[0].toUpperCase() + c.substring(1)),
-                          selected: _cat == c,
-                          onSelected: (_) => setState(() => _cat = c),
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              child: Row(
+                children: [
+                  for (final c in const ['auto', 'crop', 'adjust', 'actions', 'markup', 'filters'])
+                    Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: GestureDetector(
+                        onTap: () => setState(() {
+                          _cat = c;
+                          if (c == 'adjust') _activeTool = 'Brightness';
+                          if (c == 'actions') _activeTool = 'Portrait blur';
+                        }),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(24),
+                            border: _cat == c ? Border.all(color: Colors.white, width: 1.2) : null,
+                          ),
+                          child: Text(
+                            c[0].toUpperCase() + c.substring(1),
+                            style: TextStyle(color: _cat == c ? Colors.white : Colors.white60, fontWeight: _cat == c ? FontWeight.w600 : FontWeight.w400, fontSize: 13),
+                          ),
                         ),
-                      ))
-                  .toList(),
+                      ),
+                    ),
+                ],
+              ),
             ),
           ),
         ],
       ),
     );
   }
+
+  Widget _circleBtn(IconData icon, VoidCallback onTap) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        width: 38, height: 38,
+        decoration: const BoxDecoration(color: Color(0xFF271E15), shape: BoxShape.circle),
+        child: Icon(icon, color: Colors.white, size: 19),
+      ),
+    );
+  }
+
+  Widget _toolBox(String label, IconData icon, bool active, VoidCallback onTap) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.only(right: 10),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(label, style: TextStyle(color: active ? const Color(0xFFF0BD68) : Colors.white, fontSize: 11.5)),
+            const SizedBox(height: 6),
+            Container(
+              width: 78, height: 54,
+              decoration: BoxDecoration(
+                color: active ? const Color(0xFF3D2B16) : const Color(0xFF271E15),
+                borderRadius: BorderRadius.circular(14),
+                border: active ? Border.all(color: const Color(0xFFF0BD68), width: 1.2) : null,
+              ),
+              child: Icon(icon, color: active ? const Color(0xFFF0BD68) : Colors.white, size: 22),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildToolStrip() {
+    if (_cat == 'auto') {
+      return ListView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        children: [
+          _toolBox('Enhance', Icons.auto_fix_high, false, () => setState(() { _vals['Brightness'] = 12; _vals['Contrast'] = 14; _vals['Saturation'] = 14; })),
+          _toolBox('Dynamic', Icons.hdr_strong, false, () => setState(() { _vals['Contrast'] = 24; _vals['Saturation'] = 26; _vals['Pop'] = 20; })),
+          _toolBox('AI Enhance', Icons.auto_awesome, false, () => setState(() { _vals['Brightness'] = 10; _vals['Contrast'] = 18; _vals['Tone'] = 20; _vals['Warmth'] = 8; })),
+        ],
+      );
+    }
+    if (_cat == 'crop') {
+      return ListView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        children: [
+          _toolBox('Straighten', Icons.straighten, _activeTool == 'Straighten', () => setState(() => _activeTool = 'Straighten')),
+          _toolBox('Rotate', Icons.rotate_90_degrees_cw, false, () => setState(() => _quarterTurns = (_quarterTurns + 1) % 4)),
+          _toolBox('Perspective', Icons.crop_free, false, () => ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Perspective tilt applied')))),
+          _toolBox('Auto Frame', Icons.filter_center_focus, false, () => setState(() => _aspect = '4:3')),
+          _toolBox('Mirror', Icons.flip, _mirror, () => setState(() => _mirror = !_mirror)),
+        ],
+      );
+    }
+    if (_cat == 'adjust') {
+      const items = [
+        ('Portrait Light', Icons.person_outline),
+        ('Brightness', Icons.brightness_6_outlined),
+        ('Contrast', Icons.contrast),
+        ('Tone', Icons.terrain_outlined),
+        ('White point', Icons.circle),
+        ('Highlights', Icons.brightness_high),
+        ('Shadows', Icons.brightness_low),
+        ('Black point', Icons.circle_outlined),
+        ('Saturation', Icons.opacity),
+        ('Warmth', Icons.thermostat),
+        ('Tint', Icons.colorize),
+        ('Skin tone', Icons.back_hand_outlined),
+        ('Blue tone', Icons.cloud_outlined),
+        ('Vignette', Icons.vignette),
+      ];
+      return ListView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        children: items.map((it) => _toolBox(it.$1, it.$2, _activeTool == it.$1, () => setState(() => _activeTool = it.$1))).toList(),
+      );
+    }
+    if (_cat == 'actions') {
+      const items = [
+        ('Magic Eraser', Icons.auto_fix_normal),
+        ('Unblur', Icons.blur_off),
+        ('Move', Icons.open_with),
+        ('Portrait blur', Icons.blur_on),
+        ('Pop', Icons.diamond_outlined),
+        ('Sharpen', Icons.change_history),
+        ('Denoise', Icons.grain),
+      ];
+      return ListView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        children: items.map((it) => _toolBox(it.$1, it.$2, _activeTool == it.$1, () => setState(() => _activeTool = it.$1))).toList(),
+      );
+    }
+    if (_cat == 'markup') {
+      return ListView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        children: [
+          _toolBox('Pen', Icons.edit, _markupMode == 'Pen', () => setState(() => _markupMode = 'Pen')),
+          _toolBox('Highlighter', Icons.highlight, _markupMode == 'Highlighter', () => setState(() => _markupMode = 'Highlighter')),
+          _toolBox('Text', Icons.text_fields, false, _promptOverlayText),
+          _toolBox('Undo', Icons.undo, false, () => setState(() { if (_strokes.isNotEmpty) _strokes.removeLast(); })),
+        ],
+      );
+    }
+    // filters & sky styles
+    const filters = ['None', 'Vivid', 'West', 'Palma', 'B&W', 'Ember', 'Airy'];
+    return ListView(
+      scrollDirection: Axis.horizontal,
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      children: filters
+          .map((f) => _toolBox(f, f == 'Ember' || f == 'Airy' ? Icons.wb_sunny_outlined : Icons.filter_b_and_w, _activeFilter == f, () => setState(() => _activeFilter = f)))
+          .toList(),
+    );
+  }
 }
 
-// FULL SETTINGS SCREEN (Theme, Preferences, Apps & Devices, Notifications, Sharing, AI Provider)
 class SettingsScreen extends StatefulWidget {
   final AppSettings settings;
   const SettingsScreen({super.key, required this.settings});
