@@ -82,6 +82,8 @@ class AppSettings extends ChangeNotifier {
   double kyantVibrancy = 1.25;
   double kyantHighlight = 0.78;
   double kyantTintOpacity = 0.24;
+  String wallpaperPath = '';
+  double wallpaperDim = 0.28;
 
   GlassConfig get glassConfig => GlassConfig(
     bgMode: bgMode,
@@ -138,6 +140,8 @@ class AppSettings extends ChangeNotifier {
     kyantVibrancy = p.getDouble('kyantVibrancy') ?? 1.25;
     kyantHighlight = p.getDouble('kyantHighlight') ?? 0.78;
     kyantTintOpacity = p.getDouble('kyantTintOpacity') ?? 0.24;
+    wallpaperPath = p.getString('wallpaperPath') ?? '';
+    wallpaperDim = p.getDouble('wallpaperDim') ?? 0.28;
     showDatesInGrid = p.getBool('showDatesInGrid') ?? false;
     stackSimilarPhotos = p.getBool('stackSimilarPhotos') ?? true;
     featurePhotos = p.getBool('featurePhotos') ?? true;
@@ -219,6 +223,8 @@ class AppSettings extends ChangeNotifier {
     await p.setDouble('kyantVibrancy', kyantVibrancy);
     await p.setDouble('kyantHighlight', kyantHighlight);
     await p.setDouble('kyantTintOpacity', kyantTintOpacity);
+    await p.setString('wallpaperPath', wallpaperPath);
+    await p.setDouble('wallpaperDim', wallpaperDim);
     await p.setBool('showDatesInGrid', showDatesInGrid);
     await p.setBool('stackSimilarPhotos', stackSimilarPhotos);
     await p.setBool('featurePhotos', featurePhotos);
@@ -816,8 +822,13 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
       },
       child: Scaffold(
         extendBody: true,
+        extendBodyBehindAppBar: widget.settings.glassConfig.appliesTo('appbar') || widget.settings.wallpaperPath.isNotEmpty,
         appBar: selecting
             ? AppBar(
+                backgroundColor: widget.settings.glassConfig.appliesTo('appbar') ? Colors.transparent : null,
+                flexibleSpace: widget.settings.glassConfig.appliesTo('appbar')
+                    ? GlassSurface(config: widget.settings.glassConfig, elementKey: 'appbar', borderRadius: BorderRadius.zero, fallbackElevation: 0, child: const SizedBox.expand())
+                    : null,
                 leading: IconButton(icon: const Icon(Icons.close), onPressed: () => setState(() => _selectedIds.clear())),
                 title: Text('${_selectedIds.length} selected'),
                 actions: [
@@ -827,6 +838,10 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
                 ],
               )
             : AppBar(
+                backgroundColor: (widget.settings.glassConfig.appliesTo('appbar') || widget.settings.wallpaperPath.isNotEmpty) ? Colors.transparent : null,
+                flexibleSpace: widget.settings.glassConfig.appliesTo('appbar')
+                    ? GlassSurface(config: widget.settings.glassConfig, elementKey: 'appbar', borderRadius: BorderRadius.zero, fallbackElevation: 0, child: const SizedBox.expand())
+                    : null,
                 title: isNew
                     ? Row(
                         children: [
@@ -859,11 +874,25 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
                 ],
               ),
         body: Stack(
+          fit: StackFit.expand,
           children: [
-            AnimatedSwitcher(
-              duration: const Duration(milliseconds: 220),
-              switchInCurve: Curves.easeOutCubic,
-              child: KeyedSubtree(key: ValueKey('$_navIndex-$_openAlbum-$_loading-${widget.settings.layoutMode}'), child: _buildBody(cs)),
+            if (widget.settings.wallpaperPath.isNotEmpty && File(widget.settings.wallpaperPath).existsSync())
+              Positioned.fill(
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    Image.file(File(widget.settings.wallpaperPath), fit: BoxFit.cover),
+                    Container(color: cs.surface.withValues(alpha: widget.settings.wallpaperDim)),
+                  ],
+                ),
+              ),
+            Padding(
+              padding: EdgeInsets.only(top: (widget.settings.glassConfig.appliesTo('appbar') || widget.settings.wallpaperPath.isNotEmpty) ? MediaQuery.of(context).padding.top + kToolbarHeight : 0),
+              child: AnimatedSwitcher(
+                duration: const Duration(milliseconds: 220),
+                switchInCurve: Curves.easeOutCubic,
+                child: KeyedSubtree(key: ValueKey('$_navIndex-$_openAlbum-$_loading-${widget.settings.layoutMode}'), child: _buildBody(cs)),
+              ),
             ),
             if (isNew)
               Positioned(
@@ -888,15 +917,23 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
         ),
         bottomNavigationBar: (selecting || isNew)
             ? null
-            : NavigationBar(
-                selectedIndex: _navIndex,
-                onDestinationSelected: (i) => setState(() { _navIndex = i; _openAlbum = null; }),
-                destinations: [
-                  NavigationDestination(icon: AppSvg.icon(AppSvg.photosOutline, color: cs.onSurfaceVariant), selectedIcon: AppSvg.icon(AppSvg.photos, color: cs.onSecondaryContainer), label: 'Photos'),
-                  NavigationDestination(icon: AppSvg.icon(AppSvg.collections, color: cs.onSurfaceVariant), selectedIcon: AppSvg.icon(AppSvg.collections, color: cs.onSecondaryContainer), label: 'Collections'),
-                  NavigationDestination(icon: AppSvg.icon(AppSvg.create, color: cs.onSurfaceVariant), selectedIcon: AppSvg.icon(AppSvg.create, color: cs.onSecondaryContainer), label: 'Create'),
-                  NavigationDestination(icon: AppSvg.icon(AppSvg.search, color: cs.onSurfaceVariant), selectedIcon: AppSvg.icon(AppSvg.search, color: cs.onSecondaryContainer), label: 'Search'),
-                ],
+            : GlassSurface(
+                config: widget.settings.glassConfig,
+                elementKey: 'hover_nav',
+                borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+                fallbackColor: cs.surfaceContainer,
+                fallbackElevation: 0,
+                child: NavigationBar(
+                  backgroundColor: widget.settings.glassConfig.appliesTo('hover_nav') ? Colors.transparent : cs.surfaceContainer,
+                  selectedIndex: _navIndex,
+                  onDestinationSelected: (i) => setState(() { _navIndex = i; _openAlbum = null; }),
+                  destinations: [
+                    NavigationDestination(icon: AppSvg.icon(AppSvg.photosOutline, color: cs.onSurfaceVariant), selectedIcon: AppSvg.icon(AppSvg.photos, color: cs.onSecondaryContainer), label: 'Photos'),
+                    NavigationDestination(icon: AppSvg.icon(AppSvg.collections, color: cs.onSurfaceVariant), selectedIcon: AppSvg.icon(AppSvg.collections, color: cs.onSecondaryContainer), label: 'Collections'),
+                    NavigationDestination(icon: AppSvg.icon(AppSvg.create, color: cs.onSurfaceVariant), selectedIcon: AppSvg.icon(AppSvg.create, color: cs.onSecondaryContainer), label: 'Create'),
+                    NavigationDestination(icon: AppSvg.icon(AppSvg.search, color: cs.onSurfaceVariant), selectedIcon: AppSvg.icon(AppSvg.search, color: cs.onSecondaryContainer), label: 'Search'),
+                  ],
+                ),
               ),
       ),
     );
@@ -1045,6 +1082,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
                   return _MediaTile(
                     item: item,
                     selected: _selectedIds.contains(item.id),
+                    glassConfig: widget.settings.glassConfig,
                     onTap: () {
                       if (_selectedIds.isNotEmpty) {
                         setState(() => _selectedIds.contains(item.id) ? _selectedIds.remove(item.id) : _selectedIds.add(item.id));
@@ -1699,9 +1737,10 @@ class _AlbumCoverThumbState extends State<_AlbumCoverThumb> {
 class _MediaTile extends StatefulWidget {
   final MediaItem item;
   final bool selected;
+  final GlassConfig? glassConfig;
   final VoidCallback onTap;
   final VoidCallback onLongPress;
-  const _MediaTile({required this.item, required this.selected, required this.onTap, required this.onLongPress});
+  const _MediaTile({required this.item, required this.selected, this.glassConfig, required this.onTap, required this.onLongPress});
   @override
   State<_MediaTile> createState() => _MediaTileState();
 }
@@ -1727,7 +1766,29 @@ class _MediaTileState extends State<_MediaTile> {
             if (widget.item.file != null) Image.file(widget.item.file!, fit: BoxFit.cover, cacheWidth: 300)
             else FutureBuilder<Uint8List?>(future: _thumbFuture, builder: (_, snap) => snap.data == null ? Container(color: cs.surfaceContainerHighest) : Image.memory(snap.data!, fit: BoxFit.cover, gaplessPlayback: true)),
             if (widget.item.isVideo) const Positioned(right: 6, bottom: 6, child: Icon(Icons.play_circle_filled, color: Colors.white, size: 20)),
-            if (widget.selected) Container(decoration: BoxDecoration(border: Border.all(color: cs.primary, width: 3), color: Colors.black26), alignment: Alignment.topLeft, padding: const EdgeInsets.all(6), child: CircleAvatar(radius: 11, backgroundColor: cs.primary, child: Icon(Icons.check, size: 14, color: cs.onPrimary))),
+            if (widget.selected)
+              Container(
+                decoration: BoxDecoration(
+                  border: Border.all(
+                    color: (widget.glassConfig != null && widget.glassConfig!.appliesTo('viewer'))
+                        ? Colors.white.withValues(alpha: 0.72)
+                        : cs.primary,
+                    width: 3,
+                  ),
+                  color: Colors.black26,
+                ),
+                alignment: Alignment.topLeft,
+                padding: const EdgeInsets.all(6),
+                child: (widget.glassConfig != null && widget.glassConfig!.appliesTo('viewer'))
+                    ? GlassSurface(
+                        config: widget.glassConfig!,
+                        elementKey: 'viewer',
+                        isCircle: true,
+                        fallbackColor: cs.primary,
+                        child: SizedBox(width: 24, height: 24, child: Icon(Icons.check, size: 14, color: cs.onSurface)),
+                      )
+                    : CircleAvatar(radius: 11, backgroundColor: cs.primary, child: Icon(Icons.check, size: 14, color: cs.onPrimary)),
+              ),
           ],
         ),
       ),
@@ -2197,9 +2258,84 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _keyCtrl = TextEditingController(text: widget.settings.aiApiKey);
   }
 
+  Widget _labeledSlider({
+    required String title,
+    required String valueLabel,
+    required double value,
+    required double min,
+    required double max,
+    required int divisions,
+    required ValueChanged<double> onChanged,
+  }) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(top: 8),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(title, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500)),
+              Text(valueLabel, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Theme.of(context).colorScheme.primary)),
+            ],
+          ),
+        ),
+        Slider(value: value, min: min, max: max, divisions: divisions, label: valueLabel, onChanged: onChanged),
+      ],
+    );
+  }
+
+  Future<void> _pickWallpaperFromGallery(BuildContext context) async {
+    final albums = await PhotoManager.getAssetPathList(type: RequestType.image, hasAll: true);
+    if (albums.isEmpty || !context.mounted) return;
+    final assets = await albums.first.getAssetListPaged(page: 0, size: 60);
+    if (!context.mounted) return;
+    await showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Theme.of(context).colorScheme.surface,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+      builder: (ctx) => SizedBox(
+        height: MediaQuery.of(ctx).size.height * 0.72,
+        child: Column(
+          children: [
+            const Padding(
+              padding: EdgeInsets.all(16),
+              child: Text('Choose Wallpaper Photo', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600)),
+            ),
+            Expanded(
+              child: GridView.builder(
+                padding: const EdgeInsets.all(8),
+                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: 3, crossAxisSpacing: 4, mainAxisSpacing: 4),
+                itemCount: assets.length,
+                itemBuilder: (_, i) => FutureBuilder<Uint8List?>(
+                  future: assets[i].thumbnailDataWithSize(const ThumbnailSize.square(260)),
+                  builder: (_, snap) => GestureDetector(
+                    onTap: () async {
+                      final f = await assets[i].file;
+                      if (f != null && mounted) {
+                        setState(() => widget.settings.wallpaperPath = f.path);
+                        await widget.settings.save();
+                        if (ctx.mounted) Navigator.pop(ctx);
+                      }
+                    },
+                    child: snap.hasData
+                        ? ClipRRect(borderRadius: BorderRadius.circular(10), child: Image.memory(snap.data!, fit: BoxFit.cover))
+                        : Container(color: Theme.of(context).colorScheme.surfaceContainerHighest),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final s = widget.settings;
+    final cs = Theme.of(context).colorScheme;
     return Scaffold(
       appBar: AppBar(title: const Text('Settings')),
       body: ListView(
@@ -2214,34 +2350,41 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 (mode: 'old', title: 'Old layout', desc: 'Classic bar & inline dates'),
               ])
                 Expanded(
+                  flex: s.layoutMode == opt.mode ? 13 : 9,
                   child: Padding(
                     padding: EdgeInsets.only(right: opt.mode == 'new' ? 8 : 0),
                     child: GestureDetector(
                       onTap: () { setState(() => s.layoutMode = opt.mode); s.save(); },
-                      child: AnimatedContainer(
-                        duration: const Duration(milliseconds: 220),
-                        padding: const EdgeInsets.all(12),
-                        decoration: BoxDecoration(
-                          color: s.layoutMode == opt.mode ? Theme.of(context).colorScheme.secondaryContainer : Theme.of(context).colorScheme.surfaceContainerHighest,
-                          borderRadius: BorderRadius.circular(16),
-                          border: Border.all(
-                            color: s.layoutMode == opt.mode ? Theme.of(context).colorScheme.primary : Colors.transparent,
-                            width: 1.8,
-                          ),
-                        ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                              children: [
-                                Text(opt.title, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14.5)),
-                                if (s.layoutMode == opt.mode) Icon(Icons.check_circle, size: 18, color: Theme.of(context).colorScheme.primary),
-                              ],
+                      child: AnimatedScale(
+                        duration: const Duration(milliseconds: 240),
+                        curve: Curves.easeOutBack,
+                        scale: s.layoutMode == opt.mode ? 1.0 : 0.94,
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 240),
+                          curve: Curves.easeOutCubic,
+                          padding: EdgeInsets.all(s.layoutMode == opt.mode ? 14 : 11),
+                          decoration: BoxDecoration(
+                            color: s.layoutMode == opt.mode ? cs.secondaryContainer : cs.surfaceContainerHighest,
+                            borderRadius: BorderRadius.circular(18),
+                            border: Border.all(
+                              color: s.layoutMode == opt.mode ? cs.primary : Colors.transparent,
+                              width: 1.8,
                             ),
-                            const SizedBox(height: 4),
-                            Text(opt.desc, style: TextStyle(fontSize: 11.5, color: Theme.of(context).colorScheme.onSurfaceVariant)),
-                          ],
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                children: [
+                                  Flexible(child: Text(opt.title, style: TextStyle(fontWeight: FontWeight.w600, fontSize: s.layoutMode == opt.mode ? 15 : 13.5))),
+                                  if (s.layoutMode == opt.mode) Icon(Icons.check_circle, size: 18, color: cs.primary),
+                                ],
+                              ),
+                              const SizedBox(height: 4),
+                              Text(opt.desc, style: TextStyle(fontSize: 11.5, color: cs.onSurfaceVariant)),
+                            ],
+                          ),
                         ),
                       ),
                     ),
@@ -2253,8 +2396,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
           const Text('Background', style: TextStyle(fontWeight: FontWeight.w600)),
           const SizedBox(height: 8),
           Wrap(
-            spacing: 8,
-            runSpacing: 8,
+            spacing: 10,
+            runSpacing: 10,
             children: [
               for (final b in [
                 (id: 'default', label: 'Default'),
@@ -2263,16 +2406,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 (id: 'glass_blur', label: 'Glass Blur'),
                 (id: 'nothing', label: 'Nothing'),
               ])
-                ChoiceChip(
-                  label: Text(b.label),
-                  selected: s.bgMode == b.id,
-                  onSelected: (_) { setState(() => s.bgMode = b.id); s.save(); },
+                AnimatedScale(
+                  duration: const Duration(milliseconds: 220),
+                  curve: Curves.easeOutBack,
+                  scale: s.bgMode == b.id ? 1.08 : 0.94,
+                  child: ChoiceChip(
+                    label: Text(b.label),
+                    selected: s.bgMode == b.id,
+                    onSelected: (_) { setState(() => s.bgMode = b.id); s.save(); },
+                  ),
                 ),
             ],
           ),
           if (s.bgMode == 'liquid_glass') ...[
             const SizedBox(height: 14),
-            Text('Liquid Glass Engine', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: Theme.of(context).colorScheme.primary)),
+            Text('Liquid Glass Engine', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: cs.primary)),
             const SizedBox(height: 8),
             Row(
               children: [
@@ -2281,25 +2429,31 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   (id: 'kyant', title: 'Kyant Liquid Glass', sub: 'Full shader sliders & tuning'),
                 ])
                   Expanded(
+                    flex: s.liquidEngine == eng.id ? 13 : 9,
                     child: Padding(
                       padding: EdgeInsets.only(right: eng.id == 'vitro' ? 8 : 0),
                       child: GestureDetector(
                         onTap: () { setState(() => s.liquidEngine = eng.id); s.save(); },
-                        child: AnimatedContainer(
-                          duration: const Duration(milliseconds: 200),
-                          padding: const EdgeInsets.all(10),
-                          decoration: BoxDecoration(
-                            color: s.liquidEngine == eng.id ? Theme.of(context).colorScheme.secondaryContainer : Theme.of(context).colorScheme.surfaceContainerHighest,
-                            borderRadius: BorderRadius.circular(14),
-                            border: Border.all(color: s.liquidEngine == eng.id ? Theme.of(context).colorScheme.primary : Colors.transparent, width: 1.6),
-                          ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(eng.title, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
-                              const SizedBox(height: 2),
-                              Text(eng.sub, style: TextStyle(fontSize: 11, color: Theme.of(context).colorScheme.onSurfaceVariant)),
-                            ],
+                        child: AnimatedScale(
+                          duration: const Duration(milliseconds: 240),
+                          curve: Curves.easeOutBack,
+                          scale: s.liquidEngine == eng.id ? 1.0 : 0.94,
+                          child: AnimatedContainer(
+                            duration: const Duration(milliseconds: 240),
+                            padding: EdgeInsets.all(s.liquidEngine == eng.id ? 12 : 9),
+                            decoration: BoxDecoration(
+                              color: s.liquidEngine == eng.id ? cs.secondaryContainer : cs.surfaceContainerHighest,
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(color: s.liquidEngine == eng.id ? cs.primary : Colors.transparent, width: 1.6),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(eng.title, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+                                const SizedBox(height: 2),
+                                Text(eng.sub, style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant)),
+                              ],
+                            ),
                           ),
                         ),
                       ),
@@ -2310,22 +2464,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
             if (s.liquidEngine == 'kyant') ...[
               const SizedBox(height: 10),
               Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(color: Theme.of(context).colorScheme.surfaceContainerHighest, borderRadius: BorderRadius.circular(16)),
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(color: cs.surfaceContainerHighest, borderRadius: BorderRadius.circular(16)),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text('Kyant0 Backdrop Tuning', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
-                    Slider(value: s.kyantBlur, min: 4, max: 32, divisions: 28, label: 'Blur ${s.kyantBlur.round()}', onChanged: (v) { setState(() => s.kyantBlur = v); s.save(); }),
-                    Text('Blur Radius: ${s.kyantBlur.round()}px', style: const TextStyle(fontSize: 11.5)),
-                    Slider(value: s.kyantRefraction, min: 0, max: 1, divisions: 20, label: 'Refraction ${(s.kyantRefraction * 100).round()}%', onChanged: (v) { setState(() => s.kyantRefraction = v); s.save(); }),
-                    Text('Refraction & Lens: ${(s.kyantRefraction * 100).round()}%', style: const TextStyle(fontSize: 11.5)),
-                    Slider(value: s.kyantDispersion, min: 0, max: 1, divisions: 20, label: 'Dispersion ${(s.kyantDispersion * 100).round()}%', onChanged: (v) { setState(() => s.kyantDispersion = v); s.save(); }),
-                    Text('Chromatic Dispersion: ${(s.kyantDispersion * 100).round()}%', style: const TextStyle(fontSize: 11.5)),
-                    Slider(value: s.kyantHighlight, min: 0, max: 1, divisions: 20, label: 'Highlight ${(s.kyantHighlight * 100).round()}%', onChanged: (v) { setState(() => s.kyantHighlight = v); s.save(); }),
-                    Text('Rim Highlight: ${(s.kyantHighlight * 100).round()}%', style: const TextStyle(fontSize: 11.5)),
-                    Slider(value: s.kyantTintOpacity, min: 0, max: 0.6, divisions: 12, label: 'Tint ${(s.kyantTintOpacity * 100).round()}%', onChanged: (v) { setState(() => s.kyantTintOpacity = v); s.save(); }),
-                    Text('Surface Tint Opacity: ${(s.kyantTintOpacity * 100).round()}%', style: const TextStyle(fontSize: 11.5)),
+                    const Text('Kyant0 Backdrop Tuning', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5)),
+                    _labeledSlider(title: 'Blur Radius', valueLabel: '${s.kyantBlur.round()}px', value: s.kyantBlur, min: 4, max: 32, divisions: 28, onChanged: (v) { setState(() => s.kyantBlur = v); s.save(); }),
+                    _labeledSlider(title: 'Refraction & Lens', valueLabel: '${(s.kyantRefraction * 100).round()}%', value: s.kyantRefraction, min: 0, max: 1, divisions: 20, onChanged: (v) { setState(() => s.kyantRefraction = v); s.save(); }),
+                    _labeledSlider(title: 'Chromatic Dispersion', valueLabel: '${(s.kyantDispersion * 100).round()}%', value: s.kyantDispersion, min: 0, max: 1, divisions: 20, onChanged: (v) { setState(() => s.kyantDispersion = v); s.save(); }),
+                    _labeledSlider(title: 'Rim Highlight', valueLabel: '${(s.kyantHighlight * 100).round()}%', value: s.kyantHighlight, min: 0, max: 1, divisions: 20, onChanged: (v) { setState(() => s.kyantHighlight = v); s.save(); }),
+                    _labeledSlider(title: 'Surface Tint Opacity', valueLabel: '${(s.kyantTintOpacity * 100).round()}%', value: s.kyantTintOpacity, min: 0, max: 0.6, divisions: 12, onChanged: (v) { setState(() => s.kyantTintOpacity = v); s.save(); }),
                   ],
                 ),
               ),
@@ -2333,7 +2482,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ],
           if (s.bgMode != 'default') ...[
             const SizedBox(height: 14),
-            Text('Apply Background To', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: Theme.of(context).colorScheme.primary)),
+            Text('Apply Background To', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: cs.primary)),
             const SizedBox(height: 8),
             SegmentedButton<String>(
               segments: const [
@@ -2351,7 +2500,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 (k: 'hover_date', label: 'Sticky date pill & 3-dots'),
                 (k: 'appbar', label: 'Top AppBar'),
                 (k: 'collections', label: 'Collections cards & tiles'),
-                (k: 'viewer', label: 'Photo viewer controls'),
+                (k: 'viewer', label: 'Selected tiles & viewer controls'),
               ])
                 CheckboxListTile(
                   dense: true,
@@ -2368,6 +2517,29 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ],
           ],
           const Divider(height: 28),
+          const Text('Wallpaper (Behind Tabs & Collections)', style: TextStyle(fontWeight: FontWeight.w600)),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: FilledButton.tonalIcon(
+                  onPressed: () => _pickWallpaperFromGallery(context),
+                  icon: const Icon(Icons.wallpaper),
+                  label: Text(s.wallpaperPath.isEmpty ? 'Select Wallpaper' : 'Change Wallpaper'),
+                ),
+              ),
+              if (s.wallpaperPath.isNotEmpty) ...[
+                const SizedBox(width: 8),
+                OutlinedButton(
+                  onPressed: () { setState(() => s.wallpaperPath = ''); s.save(); },
+                  child: const Text('Clear'),
+                ),
+              ],
+            ],
+          ),
+          if (s.wallpaperPath.isNotEmpty)
+            _labeledSlider(title: 'Wallpaper Dimming', valueLabel: '${(s.wallpaperDim * 100).round()}%', value: s.wallpaperDim, min: 0.0, max: 0.75, divisions: 15, onChanged: (v) { setState(() => s.wallpaperDim = v); s.save(); }),
+          const Divider(height: 28),
           const Text('Appearance & Theme', style: TextStyle(fontWeight: FontWeight.w600)),
           const SizedBox(height: 8),
           SegmentedButton<ThemeMode>(
@@ -2382,7 +2554,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 .map((c) => GestureDetector(onTap: () { setState(() => s.accentColor = c); s.save(); }, child: CircleAvatar(radius: 16, backgroundColor: c, child: s.accentColor.value == c.value ? const Icon(Icons.check, size: 16, color: Colors.black) : null)))
                 .toList(),
           ),
-          Slider(value: s.fontScale, min: 0.85, max: 1.3, divisions: 9, label: 'Font ${(s.fontScale * 100).round()}%', onChanged: (v) { setState(() => s.fontScale = v); s.save(); }),
+          _labeledSlider(title: 'Font Scale', valueLabel: '${(s.fontScale * 100).round()}%', value: s.fontScale, min: 0.85, max: 1.3, divisions: 9, onChanged: (v) { setState(() => s.fontScale = v); s.save(); }),
           const Divider(height: 28),
           const Text('Preferences', style: TextStyle(fontWeight: FontWeight.w600)),
           SwitchListTile(title: const Text('Group similar faces'), value: s.groupFaces, onChanged: (v) { setState(() => s.groupFaces = v); s.save(); }),
