@@ -1,0 +1,14 @@
+{
+  "name": "openphotos",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Open-source cross-platform Google Photos alternative for Android, Windows, and Linux",
+  "scripts": {
+    "tauri": "tauri",
+    "dev": "tauri dev",
+    "build": "tauri build"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.2.0"
+  }
+}
